@@ -1,15 +1,13 @@
 param(
     [Parameter(Mandatory = $true)][string]$TargetTriple,
     [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release',
-    [string]$Version = '',
-    [switch]$IncludeLegacyUpdate
+    [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousVersion = $env:OPEN_DESKTOP_VERSION
-$previousBridge = $env:OPEN_DESKTOP_BRIDGE
 $previousTarget = $env:CARGO_TARGET_DIR
 Push-Location $repoRoot
 try {
@@ -23,7 +21,6 @@ try {
     $flags += "--remap-path-prefix=$([IO.Path]::GetFullPath($cargoHome))=/cargo"
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     $env:CARGO_TARGET_DIR = Join-Path $repoRoot 'target'
-    $env:OPEN_DESKTOP_BRIDGE = if ($IncludeLegacyUpdate) { '1' } else { '0' }
     if ($Version) { $env:OPEN_DESKTOP_VERSION = $Version }
     else { Remove-Item Env:OPEN_DESKTOP_VERSION -ErrorAction SilentlyContinue }
     $buildArgs = @('build', '--locked', '-p', 'open-desktop', '--target', $TargetTriple)
@@ -33,7 +30,6 @@ try {
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     $env:OPEN_DESKTOP_VERSION = $previousVersion
-    $env:OPEN_DESKTOP_BRIDGE = $previousBridge
     $env:CARGO_TARGET_DIR = $previousTarget
     Pop-Location
 }

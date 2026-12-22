@@ -3,7 +3,6 @@ param(
     [ValidateSet("win-x64", "win-arm64", "win-x86")][string]$RuntimeIdentifier = "win-x64",
     [ValidateSet("Release", "Debug")][string]$Configuration = "Release",
     [switch]$SkipInstaller,
-    [switch]$IncludeLegacyUpdate,
     [switch]$SignArtifacts,
     [string]$SignToolPath = "",
     [string]$CertificatePath = "",
@@ -114,24 +113,6 @@ function Write-ChecksumFile {
     $lines | Set-Content -Path $OutputPath -Encoding UTF8
 }
 
-function Write-PortablePackage {
-    param([string]$Destination, [string]$EntryName)
-
-    # Keep both the regular archive and the optional update alias limited to
-    # the exact same verified executable and the repository's license.
-    Add-Type -AssemblyName System.IO.Compression
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $stream = [IO.File]::Create($Destination)
-    try {
-        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
-        try {
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $publishedExe, $EntryName)
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $publishDir 'LICENSE'), 'LICENSE')
-        } finally { $archive.Dispose() }
-    } finally { $stream.Dispose() }
-    Write-Host "Portable package created: $Destination"
-}
-
 Require-Command -Name "cargo"
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -154,7 +135,6 @@ $publishRoot = Join-Path $artifactsRoot "publish"
 $publishDir = Join-Path $publishRoot $RuntimeIdentifier
 $installerDir = Join-Path $artifactsRoot "installer"
 $portableZip = Join-Path $artifactsRoot "OpenDesktop-$Version-$RuntimeIdentifier-portable.zip"
-$legacyZip = Join-Path $artifactsRoot "DesktopPlus-$Version-$RuntimeIdentifier-portable.zip"
 $checksumsFile = Join-Path $artifactsRoot "SHA256SUMS.txt"
 $manifestPath = Join-Path $artifactsRoot "release-manifest.json"
 $publishedExe = Join-Path $publishDir "OpenDesktop.exe"
@@ -186,7 +166,7 @@ foreach ($directory in @($artifactsRoot, $publishRoot, $publishDir, $installerDi
 }
 
 Write-Host "Building native Rust Open Desktop ($Configuration / $targetTriple / version $Version)..."
-& (Join-Path $scriptRoot "build-native.ps1") -Configuration $Configuration -TargetTriple $targetTriple -Version $Version -IncludeLegacyUpdate:$IncludeLegacyUpdate
+& (Join-Path $scriptRoot "build-native.ps1") -Configuration $Configuration -TargetTriple $targetTriple -Version $Version
 $binary = Join-Path $repoRoot "target\$targetTriple\$($Configuration.ToLowerInvariant())\OpenDesktop.exe"
 Copy-Item -LiteralPath $binary -Destination $publishedExe
 Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination $publishDir
@@ -213,10 +193,9 @@ if ($SignArtifacts)
         -Digest $DigestAlgorithm
 }
 
-Write-PortablePackage -Destination $portableZip -EntryName 'OpenDesktop.exe'
-if ($IncludeLegacyUpdate) {
-    Write-PortablePackage -Destination $legacyZip -EntryName 'DesktopPlus.exe'
-}
+# Package only the two release inputs even if this directory contains local files.
+Compress-Archive -LiteralPath @($publishedExe, (Join-Path $publishDir 'LICENSE')) -DestinationPath $portableZip -Force
+Write-Host "Portable package created: $portableZip"
 
 $builtInstaller = $false
 if (-not $SkipInstaller)
@@ -272,7 +251,6 @@ else
 
 $artifactList = New-Object System.Collections.Generic.List[string]
 $artifactList.Add($portableZip)
-if ($IncludeLegacyUpdate) { $artifactList.Add($legacyZip) }
 if ($builtInstaller)
 {
     $artifactList.Add($installerExe)

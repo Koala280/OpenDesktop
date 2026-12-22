@@ -25,11 +25,9 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::PostMessageW,
 };
 
-// GitHub keeps the repository ID across a rename. Accept only the two exact
-// download roots reported by this repository, never a lookalike or fork.
+// Pin the existing repository by ID and require the canonical asset path.
 const API: &str = "https://api.github.com/repositories/956196186/releases/latest";
 const ASSET_ROOT: &str = "https://github.com/Koala280/OpenDesktop/releases/download/";
-const LEGACY_ASSET_ROOT: &str = "https://github.com/Koala280/DesktopPlus/releases/download/";
 const EXECUTABLE: &str = "OpenDesktop.exe";
 const LEGACY_EXECUTABLE: &str = "DesktopPlus.exe";
 const METADATA_LIMIT: usize = 2 * 1024 * 1024;
@@ -154,9 +152,7 @@ fn asset<'a>(release: &'a Release, name: &str) -> Result<&'a str, String> {
         .next()
         .ok_or_else(|| format!("Release is missing {name}."))?;
     if matches.next().is_some()
-        || ![ASSET_ROOT, LEGACY_ASSET_ROOT]
-            .iter()
-            .any(|root| found.browser_download_url == format!("{root}{}/{name}", release.tag_name))
+        || found.browser_download_url != format!("{ASSET_ROOT}{}/{name}", release.tag_name)
     {
         return Err("Invalid or ambiguous release asset URL.".into());
     }
@@ -218,17 +214,7 @@ fn check_and_stage(
     {
         return Err("No compatible native release is available for this build.".into());
     }
-    // A bridge release publishes both names. Never retry a failed verification
-    // against the old package, or accept an ambiguous pair of executables.
     let name = format!("OpenDesktop-{release_version}-{}-portable.zip", runtime());
-    let (name, entry) = if release.assets.iter().any(|asset| asset.name == name) {
-        (name, EXECUTABLE)
-    } else {
-        (
-            format!("DesktopPlus-{release_version}-{}-portable.zip", runtime()),
-            LEGACY_EXECUTABLE,
-        )
-    };
     let sums = get(asset(&release, "SHA256SUMS.txt")?, METADATA_LIMIT)?;
     let expected = checksum(
         std::str::from_utf8(&sums).map_err(|e| e.to_string())?,
@@ -238,7 +224,7 @@ fn check_and_stage(
     if hash(&package) != expected {
         return Err("Update checksum verification failed.".into());
     }
-    let executable = extract_executable(package, entry)?;
+    let executable = extract_executable(package)?;
     let pending = Pending {
         version: release_version,
         directory: crate::model::new_id(),
@@ -250,7 +236,7 @@ fn check_and_stage(
     Ok(Some(pending))
 }
 
-fn extract_executable(package: Vec<u8>, entry: &str) -> Result<Vec<u8>, String> {
+fn extract_executable(package: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut zip = zip::ZipArchive::new(Cursor::new(package)).map_err(|e| e.to_string())?;
     // No arbitrary archive paths are extracted, including symlinks or traversal.
     if zip
@@ -259,9 +245,9 @@ fn extract_executable(package: Vec<u8>, entry: &str) -> Result<Vec<u8>, String> 
         .count()
         != 1
     {
-        return Err(format!("Release must contain exactly one {entry}."));
+        return Err(format!("Release must contain exactly one {EXECUTABLE}."));
     }
-    let file = zip.by_name(entry).map_err(|e| e.to_string())?;
+    let file = zip.by_name(EXECUTABLE).map_err(|e| e.to_string())?;
     if !file.is_file()
         || file
             .unix_mode()

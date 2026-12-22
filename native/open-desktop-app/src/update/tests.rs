@@ -41,10 +41,10 @@ fn package(entries: &[(&str, &[u8])]) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 fn release(package: Vec<u8>) -> HashMap<String, Vec<u8>> {
-    release_at(ASSET_ROOT, "OpenDesktop", package)
+    release_at(ASSET_ROOT, package)
 }
-fn release_at(root: &str, product: &str, package: Vec<u8>) -> HashMap<String, Vec<u8>> {
-    let name = format!("{product}-2.1.0-{}-portable.zip", runtime());
+fn release_at(root: &str, package: Vec<u8>) -> HashMap<String, Vec<u8>> {
+    let name = format!("OpenDesktop-2.1.0-{}-portable.zip", runtime());
     let files = [
         ("release-manifest.json".into(), format!("\u{feff}{{\"version\":\"2.1.0\",\"runtimeIdentifier\":\"{}\",\"implementation\":\"Rust / Win32\",\"configuration\":\"Release\"}}", runtime()).into_bytes()),
         ("SHA256SUMS.txt".into(), format!("\u{feff}{} *{name}\r\n", hash(&package)).into_bytes()),
@@ -138,16 +138,12 @@ fn verifies_stages_caches_and_rechecks_the_downloaded_binary() {
     assert!(traversal.verify(&fixture.0).is_err());
 }
 #[test]
-fn upgrades_in_place_on_either_side_of_the_repository_rename() {
-    for (root, product, entry) in [
-        (LEGACY_ASSET_ROOT, "DesktopPlus", LEGACY_EXECUTABLE),
-        (LEGACY_ASSET_ROOT, "OpenDesktop", EXECUTABLE),
-        (ASSET_ROOT, "OpenDesktop", EXECUTABLE),
-    ] {
+fn canonical_package_updates_both_existing_and_new_executable_paths() {
+    for filename in [LEGACY_EXECUTABLE, EXECUTABLE] {
         let fixture = Fixture::new();
-        let target = fixture.0.join(LEGACY_EXECUTABLE);
+        let target = fixture.0.join(filename);
         let bytes = executable();
-        let responses = release_at(root, product, package(&[(entry, &bytes)]));
+        let responses = release(package(&[(EXECUTABLE, &bytes)]));
         let staged = check_and_stage(&fixture.0, &target, "2.0.0", &|url, _| {
             Ok(responses[url].clone())
         })
@@ -156,7 +152,7 @@ fn upgrades_in_place_on_either_side_of_the_repository_rename() {
         assert_eq!(staged.target, target);
         let path = staged.verify(&fixture.0).unwrap();
         assert_eq!(path.file_name().unwrap(), EXECUTABLE);
-        // An older helper already staged the EXE under the old name.
+        // Simulate an update already staged under the former name.
         let previous = path.with_file_name(LEGACY_EXECUTABLE);
         fs::rename(&path, &previous).unwrap();
         assert_eq!(staged.verify(&fixture.0).unwrap(), previous);
@@ -168,20 +164,20 @@ fn upgrades_in_place_on_either_side_of_the_repository_rename() {
 #[test]
 fn rejects_mismatched_names_and_lookalike_repositories() {
     let bytes = executable();
-    assert!(extract_executable(package(&[(LEGACY_EXECUTABLE, &bytes)]), EXECUTABLE).is_err());
+    assert!(extract_executable(package(&[(LEGACY_EXECUTABLE, &bytes)])).is_err());
     assert!(
-        extract_executable(
-            package(&[(EXECUTABLE, &bytes), (LEGACY_EXECUTABLE, &bytes)]),
-            EXECUTABLE
-        )
+        extract_executable(package(&[
+            (EXECUTABLE, &bytes),
+            (LEGACY_EXECUTABLE, &bytes)
+        ]))
         .is_err()
     );
     for root in [
         "https://github.com/Koala280/OpenDesktop-extra/releases/download/",
-        "https://github.com/Someone/DesktopPlus/releases/download/",
-        "https://github.com/Koala280/DesktopPlus/releases/download/extra/",
+        "https://github.com/Someone/OpenDesktop/releases/download/",
+        "https://github.com/Koala280/DesktopPlus/releases/download/",
     ] {
-        let responses = release_at(root, "OpenDesktop", package(&[(EXECUTABLE, &bytes)]));
+        let responses = release_at(root, package(&[(EXECUTABLE, &bytes)]));
         let release: Release = json(&responses[API]).unwrap();
         assert!(asset(&release, "release-manifest.json").is_err());
     }
@@ -288,20 +284,14 @@ fn rejects_managed_wrong_architecture_and_non_executable_packages() {
     let mut managed = executable();
     let directory = 64 + 24 + if runtime() == "win-x86" { 96 } else { 112 };
     managed[directory + 14 * 8] = 1;
-    assert!(extract_executable(package(&[(EXECUTABLE, &managed)]), EXECUTABLE).is_err());
+    assert!(extract_executable(package(&[(EXECUTABLE, &managed)])).is_err());
     let mut wrong = executable();
     wrong[68..70].copy_from_slice(&0xffffu16.to_le_bytes());
     assert!(validate_pe(&wrong).is_err());
     for data in [vec![], b"MZ".to_vec(), b"not a PE".to_vec()] {
         assert!(validate_pe(&data).is_err());
     }
-    assert!(
-        extract_executable(
-            package(&[("../OpenDesktop.exe", &executable())]),
-            EXECUTABLE
-        )
-        .is_err()
-    );
+    assert!(extract_executable(package(&[("../OpenDesktop.exe", &executable())])).is_err());
 }
 #[test]
 fn replacement_backs_up_and_rolls_back_when_restart_fails() {

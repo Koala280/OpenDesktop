@@ -110,13 +110,11 @@ The native updater consumes the latest non-prerelease GitHub release from `Koala
 
 The full GUI suites are optional and require an explicit request. When explicitly requested, `scripts/test-native-ui.ps1 -Executable artifacts/publish/win-x64/OpenDesktop.exe -Capture` uses isolated settings and temporary fixture files.
 
-## Repository and updater transition
+## Upgrading from 2.3.0 after the repository rename
 
-Open Desktop tracks GitHub repository ID `956196186`. The client accepts exact asset URLs under `Koala280/OpenDesktop` and the previous `Koala280/DesktopPlus` path. It prefers the OpenDesktop ZIP and checks every package against its own SHA-256 entry. Both package variants contain just the executable and LICENSE. The manifest lists basenames so it can be published without exposing local build paths.
+The repository was renamed directly. GitHub redirects the old links, but 2.3.0 validates download URLs against the original repository name. Users of 2.3.0 may need to run the new Setup once or replace the executable in a portable installation. Keep the old repository name free for redirects.
 
-1. Before renaming the repository, prepare a newer stable build at the original location. For local packaging use `./scripts/build-release.ps1 -IncludeLegacyUpdate`. This adds `DesktopPlus-X.Y.Z-win-x64-portable.zip` with the same verified executable named `DesktopPlus.exe` for older clients. Signing, when configured, happens before both ZIPs are made. The bridge keeps the working project help link through the rename. Regular builds use the new repository URL.
-2. The release workflow includes that extra ZIP only for the original repository ID and name. A transition requires both ZIPs, Setup, the manifest and checksums to be available together as a complete stable release. Keep the old URL available while users receive and restart into the new client. A client with automatic checks disabled must check manually or run Setup.
-3. After the rename, keep the old name free for GitHub redirects. A client still on 2.3.0 rejects the changed asset URL even if the old ZIP name is present. Users who missed the transition can run Setup once or replace their portable executable. New releases can use the regular OpenDesktop ZIP alone.
+Open Desktop checks repository ID 956196186 and requires exact asset URLs under Koala280/OpenDesktop. The release workflow publishes only the new filenames. The manifest contains basenames so it does not expose build-machine paths. Existing local update files keep their original hashes and target paths.
 
 The Inno Setup AppId and instance mutex remain unchanged. Setup reuses the registered folder and keeps the previous executable filename there when present. New installations default to `%LOCALAPPDATA%\Programs\OpenDesktop\OpenDesktop.exe`. The WPF migration script below is only for 1.x installations.
 

@@ -77,18 +77,11 @@ jobs:
           powershell -ExecutionPolicy Bypass -File .\scripts\release-preflight.ps1
 
       - name: Build release artifacts
-        id: package
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          $build = @{ Version = $env:RELEASE_VERSION }
-          # Only the original repository location can feed unmodified v2.3.0 clients.
-          if ($env:GITHUB_REPOSITORY -eq 'Koala280/DesktopPlus' -and $env:GITHUB_REPOSITORY_ID -eq '956196186') {
-            $build.IncludeLegacyUpdate = $true
-            "legacy=artifacts/DesktopPlus-$env:RELEASE_VERSION-win-x64-portable.zip" >> $env:GITHUB_OUTPUT
-          }
-          ./scripts/build-release.ps1 @build
+          ./scripts/build-release.ps1 -Version $env:RELEASE_VERSION
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
@@ -96,7 +89,6 @@ jobs:
           name: open-desktop-${{ steps.meta.outputs.version }}
           path: |
             artifacts/OpenDesktop-${{ steps.meta.outputs.version }}-win-x64-portable.zip
-            ${{ steps.package.outputs.legacy }}
             artifacts/installer/OpenDesktop-Setup-${{ steps.meta.outputs.version }}.exe
             artifacts/SHA256SUMS.txt
             artifacts/release-manifest.json
@@ -111,7 +103,7 @@ jobs:
           $section = [regex]::Match($changelog, '(?ms)^## \[' + [regex]::Escape($env:RELEASE_VERSION) + '\][^\r\n]*\r?\n(?<notes>.*?)(?=^## \[|\z)')
           if (-not $section.Success) { throw "Release changelog section is missing." }
           $notes = "Open Desktop $env:RELEASE_VERSION — Rust / Win32 for Windows 10/11 (x64).`n`n" + $section.Groups['notes'].Value.Trim()
-          $notes += "`n`n### Downloads and upgrading`n`nRun OpenDesktop-Setup for an installed copy, or extract the OpenDesktop portable ZIP. If your older client missed the transition, update manually once. The additional legacy ZIP, when present, is for older automatic updaters. Settings from v1.x are imported automatically. Native auto-updates require the matching release manifest and SHA-256 checksums attached below. These build artifacts are unsigned.`n`n### Code signing policy`n`n[Code signing policy](https://github.com/$env:GITHUB_REPOSITORY/blob/v$env:RELEASE_VERSION/CODE_SIGNING_POLICY.md)`n"
+          $notes += "`n`n### Downloads and upgrading`n`nRun OpenDesktop-Setup for an installed copy, or extract the OpenDesktop portable ZIP. Version 2.3.0 may need a one-time manual update following the repository rename. Settings from v1.x are imported automatically. Native auto-updates require the matching release manifest and SHA-256 checksums attached below. These build artifacts are unsigned.`n`n### Code signing policy`n`n[Code signing policy](https://github.com/$env:GITHUB_REPOSITORY/blob/v$env:RELEASE_VERSION/CODE_SIGNING_POLICY.md)`n"
           Set-Content -LiteralPath artifacts/release-notes.md -Value $notes -Encoding utf8
 
       - name: Upload complete draft release
@@ -123,7 +115,6 @@ jobs:
           body_path: artifacts/release-notes.md
           files: |
             artifacts/OpenDesktop-${{ steps.meta.outputs.version }}-win-x64-portable.zip
-            ${{ steps.package.outputs.legacy }}
             artifacts/installer/OpenDesktop-Setup-${{ steps.meta.outputs.version }}.exe
             artifacts/SHA256SUMS.txt
             artifacts/release-manifest.json

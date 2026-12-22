@@ -1,13 +1,4 @@
 fn main() {
-    // The bridge is distributed before the rename. Its original project link
-    // continues to work through GitHub's redirect after the switch.
-    println!("cargo:rerun-if-env-changed=OPEN_DESKTOP_BRIDGE");
-    let project = if std::env::var("OPEN_DESKTOP_BRIDGE").as_deref() == Ok("1") {
-        "https://github.com/Koala280/DesktopPlus"
-    } else {
-        env!("CARGO_PKG_REPOSITORY")
-    };
-    println!("cargo:rustc-env=OPEN_DESKTOP_PROJECT={project}");
     println!("cargo:rerun-if-env-changed=OPEN_DESKTOP_VERSION");
     let version = std::env::var("OPEN_DESKTOP_VERSION")
         .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").unwrap());

@@ -2328,7 +2328,7 @@ impl App {
             AUTO_SORT => self.open_preference(AUTO_SORT)?,
             SORT_NOW => self.sort_desktop()?,
             HELP => {
-                shell::open(self.main, Path::new(env!("OPEN_DESKTOP_PROJECT")))?;
+                shell::open(self.main, Path::new(env!("CARGO_PKG_REPOSITORY")))?;
             }
             _ => {}
         }
