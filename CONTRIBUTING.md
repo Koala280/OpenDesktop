@@ -1,4 +1,4 @@
-# Contributing to DesktopPlus
+# Contributing to Open Desktop
 
 ## Getting started
 
@@ -27,11 +27,15 @@ cargo run
 ## Coding guidelines
 
 - Follow existing project style and naming patterns.
-- Native application code is in `native/desktopplus-app`; the reusable search/traversal engine is in `native/desktopplus-core`.
+- Native application code is in `native/open-desktop-app`; the reusable search/traversal engine is in `native/open-desktop-core`.
 - Keep filesystem and shell property reads off the UI thread. Keep queues/caches bounded and preserve cancellation between work batches.
 - The repository contains only the Rust application. Use Git history or v1.x tags when investigating the former C#/WPF implementation.
 - Prefer clear and explicit logic over clever shortcuts.
 - Add comments only where code is not self-explanatory.
+
+## What belongs in Git
+
+The source rules include the Rust workspace and lockfile, tests, Windows resources, installer, scripts, documentation and GitHub configuration. Keep settings, recordings, local automation, signing credentials and build outputs outside commits. New source types or fixtures may require a narrow exception in `.gitignore`. Review staged files and run `./scripts/verify-source-tree.ps1` to check the index and representative exclusions.
 
 ## Reporting bugs
 

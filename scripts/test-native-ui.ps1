@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not $Executable) { $Executable = Join-Path $repoRoot "target\release\DesktopPlus.exe" }
+if (-not $Executable) { $Executable = Join-Path $repoRoot "target\release\OpenDesktop.exe" }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $runRoot = Join-Path $repoRoot ("artifacts\native-ui-tests\" + [Guid]::NewGuid().ToString("N"))
 $files = Join-Path $runRoot "files"
@@ -49,13 +49,13 @@ $settings = @{
     )
 }
 $settings | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $settingsFile -Encoding UTF8
-if (-not ("DesktopPlusNativeSmoke" -as [type])) {
+if (-not ("OpenDesktopNativeSmoke" -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Runtime.InteropServices;
-public static class DesktopPlusNativeSmoke {
+public static class OpenDesktopNativeSmoke {
     public delegate bool EnumProc(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
@@ -126,41 +126,41 @@ function Wait-Until([scriptblock]$Condition, [string]$Description, [int]$Timeout
     }
 }
 function Rows([IntPtr]$Window) {
-    $list = [DesktopPlusNativeSmoke]::GetDlgItem($Window, 100)
-    return [DesktopPlusNativeSmoke]::Send($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+    $list = [OpenDesktopNativeSmoke]::GetDlgItem($Window, 100)
+    return [OpenDesktopNativeSmoke]::Send($list, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
 }
-function Height([IntPtr]$Window) { $r=New-Object DesktopPlusNativeSmoke+Rect;[void][DesktopPlusNativeSmoke]::GetWindowRect($Window,[ref]$r);return $r.Bottom-$r.Top }
+function Height([IntPtr]$Window) { $r=New-Object OpenDesktopNativeSmoke+Rect;[void][OpenDesktopNativeSmoke]::GetWindowRect($Window,[ref]$r);return $r.Bottom-$r.Top }
 function Panel-Settings([IntPtr]$Panel) {
-    [void][DesktopPlusNativeSmoke]::PostMessage($Panel,0x111,[IntPtr]218,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::PostMessage($Panel,0x111,[IntPtr]218,[IntPtr]::Zero)
     $caption=if ($Language -eq 'de') { 'Panel-Einstellungen' } else { 'Panel settings' }
     Wait-Until {
-        $dialogs = [DesktopPlusNativeSmoke]::Windows($process.Id)
+        $dialogs = [OpenDesktopNativeSmoke]::Windows($process.Id)
         if (-not $dialogs.ContainsKey($caption)) { return $false }
-        $body = [DesktopPlusNativeSmoke]::GetDlgItem($dialogs[$caption],801)
-        [DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($body,1000))
+        $body = [OpenDesktopNativeSmoke]::GetDlgItem($dialogs[$caption],801)
+        [OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($body,1000))
     } 'panel settings dialog controls'
-    return ([DesktopPlusNativeSmoke]::Windows($process.Id))[$caption]
+    return ([OpenDesktopNativeSmoke]::Windows($process.Id))[$caption]
 }
 function Screenshot([IntPtr]$Window, [string]$Name) {
-    $rect = New-Object DesktopPlusNativeSmoke+Rect
-    [void][DesktopPlusNativeSmoke]::GetWindowRect($Window, [ref]$rect)
+    $rect = New-Object OpenDesktopNativeSmoke+Rect
+    [void][OpenDesktopNativeSmoke]::GetWindowRect($Window, [ref]$rect)
     $bitmap = New-Object Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     $dc = $graphics.GetHdc()
-    try { [void][DesktopPlusNativeSmoke]::PrintWindow($Window, $dc, 2) } finally { $graphics.ReleaseHdc($dc) }
+    try { [void][OpenDesktopNativeSmoke]::PrintWindow($Window, $dc, 2) } finally { $graphics.ReleaseHdc($dc) }
     $bitmap.Save((Join-Path $runRoot $Name), [Drawing.Imaging.ImageFormat]::Png)
     $graphics.Dispose(); $bitmap.Dispose()
 }
 function Assert-DarkFrame([IntPtr]$Window, [string]$Name, [bool]$Active = $true) {
     # Read the on-screen surface: PrintWindow repaints the client and can conceal a stale native frame.
-    if (-not [DesktopPlusNativeSmoke]::SetWindowPos($Window, [IntPtr](-1), 0, 0, 0, 0, 0x43)) { throw "Cannot expose test panel: Win32 $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
-    [void][DesktopPlusNativeSmoke]::SetForegroundWindow($Window)
-    [DesktopPlusNativeSmoke]::Expose($Window)
+    if (-not [OpenDesktopNativeSmoke]::SetWindowPos($Window, [IntPtr](-1), 0, 0, 0, 0, 0x43)) { throw "Cannot expose test panel: Win32 $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+    [void][OpenDesktopNativeSmoke]::SetForegroundWindow($Window)
+    [OpenDesktopNativeSmoke]::Expose($Window)
     Start-Sleep -Milliseconds 100
-    [void][DesktopPlusNativeSmoke]::Send($Window, 0x86, [IntPtr]([int]$Active), [IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::DwmFlush()
-    $rect = New-Object DesktopPlusNativeSmoke+Rect
-    [void][DesktopPlusNativeSmoke]::GetWindowRect($Window, [ref]$rect)
+    [void][OpenDesktopNativeSmoke]::Send($Window, 0x86, [IntPtr]([int]$Active), [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::DwmFlush()
+    $rect = New-Object OpenDesktopNativeSmoke+Rect
+    [void][OpenDesktopNativeSmoke]::GetWindowRect($Window, [ref]$rect)
     $bitmap = New-Object Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
@@ -168,7 +168,7 @@ function Assert-DarkFrame([IntPtr]$Window, [string]$Name, [bool]$Active = $true)
         $center = $bitmap.GetPixel([int]($bitmap.Width / 2), [int]($bitmap.Height / 2))
         if ($center.R -ne 36 -or $center.G -ne 40 -or $center.B -ne 51) {
             $bitmap.Save((Join-Path $runRoot $Name), [Drawing.Imaging.ImageFormat]::Png)
-            throw "Panel surface was not visible during frame capture: $($center.ToArgb().ToString('X8')); visible=$([DesktopPlusNativeSmoke]::IsWindowVisible($Window)); style=$([DesktopPlusNativeSmoke]::GetWindowLongPtr($Window, -20)); foreground=$([DesktopPlusNativeSmoke]::GetForegroundWindow()); expected=$Window"
+            throw "Panel surface was not visible during frame capture: $($center.ToArgb().ToString('X8')); visible=$([OpenDesktopNativeSmoke]::IsWindowVisible($Window)); style=$([OpenDesktopNativeSmoke]::GetWindowLongPtr($Window, -20)); foreground=$([OpenDesktopNativeSmoke]::GetForegroundWindow()); expected=$Window"
         }
         $bright = 0
         foreach ($y in 60..($bitmap.Height - 20)) {
@@ -184,34 +184,34 @@ function Assert-DarkFrame([IntPtr]$Window, [string]$Name, [bool]$Active = $true)
 function Assert-SettingsNavigation([IntPtr]$Window) {
     # PrintWindow repaints controls and would hide the stale-selection regression.
     # Sample the actual displayed buttons after moving the pointer away.
-    $cursor=New-Object DesktopPlusNativeSmoke+Point
-    [void][DesktopPlusNativeSmoke]::GetCursorPos([ref]$cursor)
-    [DesktopPlusNativeSmoke]::Expose($Window)
-    $rect=New-Object DesktopPlusNativeSmoke+Rect
-    [void][DesktopPlusNativeSmoke]::GetWindowRect($Window,[ref]$rect)
+    $cursor=New-Object OpenDesktopNativeSmoke+Point
+    [void][OpenDesktopNativeSmoke]::GetCursorPos([ref]$cursor)
+    [OpenDesktopNativeSmoke]::Expose($Window)
+    $rect=New-Object OpenDesktopNativeSmoke+Rect
+    [void][OpenDesktopNativeSmoke]::GetWindowRect($Window,[ref]$rect)
     function Navigation-Colors([int]$Inset=12) {
-        [void][DesktopPlusNativeSmoke]::DwmFlush()
+        [void][OpenDesktopNativeSmoke]::DwmFlush()
         $bitmap=New-Object Drawing.Bitmap ($rect.Right-$rect.Left),($rect.Bottom-$rect.Top)
         $graphics=[Drawing.Graphics]::FromImage($bitmap)
         try {
             $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bitmap.Size)
             $bitmap.Save((Join-Path $runRoot 'settings-navigation-screen.png'),[Drawing.Imaging.ImageFormat]::Png)
             foreach ($index in 0..4) {
-                $button=New-Object DesktopPlusNativeSmoke+Rect
-                [void][DesktopPlusNativeSmoke]::GetWindowRect([DesktopPlusNativeSmoke]::GetDlgItem($Window,(700+$index)),[ref]$button)
+                $button=New-Object OpenDesktopNativeSmoke+Rect
+                [void][OpenDesktopNativeSmoke]::GetWindowRect([OpenDesktopNativeSmoke]::GetDlgItem($Window,(700+$index)),[ref]$button)
                 $bitmap.GetPixel($button.Left-$rect.Left+$Inset,[int](($button.Top+$button.Bottom)/2)-$rect.Top).ToArgb()
             }
         } finally {$graphics.Dispose();$bitmap.Dispose()}
     }
     try {
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(($rect.Right-40),($rect.Top+75))
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(($rect.Right-40),($rect.Top+75))
         Start-Sleep -Milliseconds 100
         $baseline=@(Navigation-Colors)
         if ($baseline[0] -eq $baseline[4]) {throw 'Selected navigation page is not visibly distinguished'}
         $selected=$baseline[0];$normal=$baseline[4]
         foreach ($page in @(2,4,1,3,0)) {
-            $button=[DesktopPlusNativeSmoke]::GetDlgItem($Window,(700+$page))
-            [void][DesktopPlusNativeSmoke]::Send($button,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+            $button=[OpenDesktopNativeSmoke]::GetDlgItem($Window,(700+$page))
+            [void][OpenDesktopNativeSmoke]::Send($button,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
             Start-Sleep -Milliseconds 210
             $colors=@(Navigation-Colors)
             foreach ($index in 0..4) {
@@ -220,7 +220,7 @@ function Assert-SettingsNavigation([IntPtr]$Window) {
             }
         }
         foreach ($page in @(1,3,2,4,0)) {
-            [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($Window,(700+$page)),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+            [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($Window,(700+$page)),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
             Start-Sleep -Milliseconds 10
         }
         Wait-Until {
@@ -228,49 +228,49 @@ function Assert-SettingsNavigation([IntPtr]$Window) {
             $colors[0] -eq $selected -and @($colors[1..4] | Where-Object {$_ -ne $normal}).Count -eq 0
         } 'settling rapid navigation transitions'
         # Hovering another category must clear again without changing the page.
-        $hover=[DesktopPlusNativeSmoke]::GetDlgItem($Window,702)
-        $button=New-Object DesktopPlusNativeSmoke+Rect
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($hover,[ref]$button)
+        $hover=[OpenDesktopNativeSmoke]::GetDlgItem($Window,702)
+        $button=New-Object OpenDesktopNativeSmoke+Rect
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($hover,[ref]$button)
         Wait-Until {
-            [void][DesktopPlusNativeSmoke]::SetCursorPos(($button.Left+20),($button.Top+20))
-            [void][DesktopPlusNativeSmoke]::Send($hover,0x200,[IntPtr]::Zero,[IntPtr]0x00140014)
+            [void][OpenDesktopNativeSmoke]::SetCursorPos(($button.Left+20),($button.Top+20))
+            [void][OpenDesktopNativeSmoke]::Send($hover,0x200,[IntPtr]::Zero,[IntPtr]0x00140014)
             Start-Sleep -Milliseconds 40
             $colors=@(Navigation-Colors)
             $colors[2] -ne $normal -and $colors[0] -eq $selected
         } 'navigation hover while retaining the active page'
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(($rect.Right-40),($rect.Top+75))
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(($rect.Right-40),($rect.Top+75))
         Wait-Until { $colors=@(Navigation-Colors); $colors[2] -eq $normal -and $colors[0] -eq $selected } 'clearing navigation hover'
         # Windows hides focus cues for mouse input and reveals them for keyboard
         # navigation. The active category stays selected in both cases.
-        [DesktopPlusNativeSmoke]::Focus([DesktopPlusNativeSmoke]::GetDlgItem($Window,700))
-        [void][DesktopPlusNativeSmoke]::Send($Window,0x127,[IntPtr]0x00010001,[IntPtr]::Zero)
-        [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($Window,700),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+        [OpenDesktopNativeSmoke]::Focus([OpenDesktopNativeSmoke]::GetDlgItem($Window,700))
+        [void][OpenDesktopNativeSmoke]::Send($Window,0x127,[IntPtr]0x00010001,[IntPtr]::Zero)
+        [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($Window,700),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
         Start-Sleep -Milliseconds 210
         $mouseBorders=@(Navigation-Colors 0)
         if ($mouseBorders[0] -ne $normal) {throw 'Mouse navigation leaves a keyboard focus outline'}
-        [void][DesktopPlusNativeSmoke]::Send($Window,0x127,[IntPtr]0x00010002,[IntPtr]::Zero)
+        [void][OpenDesktopNativeSmoke]::Send($Window,0x127,[IntPtr]0x00010002,[IntPtr]::Zero)
         Start-Sleep -Milliseconds 210
         $keyboardBorders=@(Navigation-Colors 0)
         if ($keyboardBorders[0] -eq $normal) {
-            $control=[DesktopPlusNativeSmoke]::GetDlgItem($Window,700)
-            throw "Keyboard navigation lost its focus outline: button=$([DesktopPlusNativeSmoke]::Send($control,0xF2,[IntPtr]::Zero,[IntPtr]::Zero)); UI=$([DesktopPlusNativeSmoke]::Send($control,0x129,[IntPtr]::Zero,[IntPtr]::Zero)); formUI=$([DesktopPlusNativeSmoke]::Send($Window,0x129,[IntPtr]::Zero,[IntPtr]::Zero))"
+            $control=[OpenDesktopNativeSmoke]::GetDlgItem($Window,700)
+            throw "Keyboard navigation lost its focus outline: button=$([OpenDesktopNativeSmoke]::Send($control,0xF2,[IntPtr]::Zero,[IntPtr]::Zero)); UI=$([OpenDesktopNativeSmoke]::Send($control,0x129,[IntPtr]::Zero,[IntPtr]::Zero)); formUI=$([OpenDesktopNativeSmoke]::Send($Window,0x129,[IntPtr]::Zero,[IntPtr]::Zero))"
         }
     } finally {
-        [void][DesktopPlusNativeSmoke]::SetWindowPos($Window,[IntPtr](-2),0,0,0,0,0x13)
-        [void][DesktopPlusNativeSmoke]::SetCursorPos($cursor.X,$cursor.Y)
+        [void][OpenDesktopNativeSmoke]::SetWindowPos($Window,[IntPtr](-2),0,0,0,0,0x13)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos($cursor.X,$cursor.Y)
     }
 }
 function Assert-SearchPlaceholder([IntPtr]$Window) {
-    $search = [DesktopPlusNativeSmoke]::GetDlgItem($Window, 102)
-    $list = [DesktopPlusNativeSmoke]::GetDlgItem($Window, 100)
-    $cursor = New-Object DesktopPlusNativeSmoke+Point
-    [void][DesktopPlusNativeSmoke]::GetCursorPos([ref]$cursor)
-    [DesktopPlusNativeSmoke]::Expose($Window)
-    $rect = New-Object DesktopPlusNativeSmoke+Rect
-    [void][DesktopPlusNativeSmoke]::GetWindowRect($search, [ref]$rect)
+    $search = [OpenDesktopNativeSmoke]::GetDlgItem($Window, 102)
+    $list = [OpenDesktopNativeSmoke]::GetDlgItem($Window, 100)
+    $cursor = New-Object OpenDesktopNativeSmoke+Point
+    [void][OpenDesktopNativeSmoke]::GetCursorPos([ref]$cursor)
+    [OpenDesktopNativeSmoke]::Expose($Window)
+    $rect = New-Object OpenDesktopNativeSmoke+Rect
+    [void][OpenDesktopNativeSmoke]::GetWindowRect($search, [ref]$rect)
     function Assert-Hint([bool]$Visible, [string]$Name) {
         Start-Sleep -Milliseconds 100
-        [void][DesktopPlusNativeSmoke]::DwmFlush()
+        [void][OpenDesktopNativeSmoke]::DwmFlush()
         $bitmap = New-Object Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
         $graphics = [Drawing.Graphics]::FromImage($bitmap)
         try {
@@ -292,143 +292,143 @@ function Assert-SearchPlaceholder([IntPtr]$Window) {
         } finally { $graphics.Dispose(); $bitmap.Dispose() }
     }
     try {
-        [void][DesktopPlusNativeSmoke]::SetCursorPos($rect.Left, ($rect.Bottom + 60))
-        [DesktopPlusNativeSmoke]::Focus($list)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos($rect.Left, ($rect.Bottom + 60))
+        [OpenDesktopNativeSmoke]::Focus($list)
         Assert-Hint $true 'idle'
         foreach ($cycle in 1..3) {
-            [void][DesktopPlusNativeSmoke]::SetCursorPos(($rect.Left + 20), ($rect.Top + 10))
+            [void][OpenDesktopNativeSmoke]::SetCursorPos(($rect.Left + 20), ($rect.Top + 10))
             Assert-Hint $false "hover-$cycle"
-            [void][DesktopPlusNativeSmoke]::SetCursorPos($rect.Left, ($rect.Bottom + 60))
+            [void][OpenDesktopNativeSmoke]::SetCursorPos($rect.Left, ($rect.Bottom + 60))
             Assert-Hint $true "leave-$cycle"
         }
-        [DesktopPlusNativeSmoke]::Focus($search)
+        [OpenDesktopNativeSmoke]::Focus($search)
         Assert-Hint $false 'focused'
-        [void][DesktopPlusNativeSmoke]::InvalidateRect($search, [IntPtr]::Zero, $true)
+        [void][OpenDesktopNativeSmoke]::InvalidateRect($search, [IntPtr]::Zero, $true)
         Assert-Hint $false 'focused-repaint'
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(($rect.Left + 20), ($rect.Top + 10))
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(($rect.Left + 20), ($rect.Top + 10))
         Assert-Hint $false 'focused-hover'
-        [DesktopPlusNativeSmoke]::Focus($list)
+        [OpenDesktopNativeSmoke]::Focus($list)
         Assert-Hint $false 'blur-while-hovered'
-        [void][DesktopPlusNativeSmoke]::SetCursorPos($rect.Left, ($rect.Bottom + 60))
+        [void][OpenDesktopNativeSmoke]::SetCursorPos($rect.Left, ($rect.Bottom + 60))
         Assert-Hint $true 'blurred-leave'
-        [void][DesktopPlusNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, 'Report')
-        [void][DesktopPlusNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, '')
+        [void][OpenDesktopNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, 'Report')
+        [void][OpenDesktopNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, '')
         Assert-Hint $true 'cleared-unfocused'
     } finally {
-        [DesktopPlusNativeSmoke]::Focus($search)
-        [void][DesktopPlusNativeSmoke]::SetWindowPos($Window, [IntPtr](-2), 0, 0, 0, 0, 0x13)
-        [void][DesktopPlusNativeSmoke]::SetCursorPos($cursor.X, $cursor.Y)
+        [OpenDesktopNativeSmoke]::Focus($search)
+        [void][OpenDesktopNativeSmoke]::SetWindowPos($Window, [IntPtr](-2), 0, 0, 0, 0, 0x13)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos($cursor.X, $cursor.Y)
     }
 }
 $process = Start-Process -FilePath $Executable -ArgumentList @("--settings", ('"' + $settingsFile + '"'), "--smoke-test", ('"' + $reportFile + '"')) -WindowStyle Hidden -PassThru
 try {
-    Wait-Until { ([DesktopPlusNativeSmoke]::Windows($process.Id)).ContainsKey("Smoke collapsed") } "native windows"
-    $windows = [DesktopPlusNativeSmoke]::Windows($process.Id)
-    [void][DesktopPlusNativeSmoke]::ShowWindow($windows["DesktopPlus"], 5)
-    Wait-Until { [DesktopPlusNativeSmoke]::IsWindowVisible($windows["DesktopPlus"]) -and (Rows $windows["DesktopPlus"]) -eq 4 } "main overview"
-    if ($Capture) { Screenshot $windows["DesktopPlus"] "main.png" }
+    Wait-Until { ([OpenDesktopNativeSmoke]::Windows($process.Id)).ContainsKey("Smoke collapsed") } "native windows"
+    $windows = [OpenDesktopNativeSmoke]::Windows($process.Id)
+    [void][OpenDesktopNativeSmoke]::ShowWindow($windows["Open Desktop"], 5)
+    Wait-Until { [OpenDesktopNativeSmoke]::IsWindowVisible($windows["Open Desktop"]) -and (Rows $windows["Open Desktop"]) -eq 4 } "main overview"
+    if ($Capture) { Screenshot $windows["Open Desktop"] "main.png" }
     # All dashboard actions remain reachable at the minimum supported width.
-    $main=$windows['DesktopPlus']
-    [void][DesktopPlusNativeSmoke]::SetWindowPos($main,[IntPtr]::Zero,0,0,820,640,0x16)
+    $main=$windows['Open Desktop']
+    [void][OpenDesktopNativeSmoke]::SetWindowPos($main,[IntPtr]::Zero,0,0,820,640,0x16)
     foreach ($id in @(200,201,202,203,226,227,228,229,244,245)) {
-        $button=[DesktopPlusNativeSmoke]::GetDlgItem($main,$id)
-        $outer=New-Object DesktopPlusNativeSmoke+Rect;$inner=New-Object DesktopPlusNativeSmoke+Rect
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($main,[ref]$outer)
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($button,[ref]$inner)
+        $button=[OpenDesktopNativeSmoke]::GetDlgItem($main,$id)
+        $outer=New-Object OpenDesktopNativeSmoke+Rect;$inner=New-Object OpenDesktopNativeSmoke+Rect
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($main,[ref]$outer)
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($button,[ref]$inner)
         if ($inner.Left -lt $outer.Left -or $inner.Right -gt $outer.Right -or $inner.Bottom -gt $outer.Bottom) {throw "Dashboard action $id is clipped at minimum width"}
     }
     if ($Capture) { Screenshot $main 'main-compact.png' }
-    [void][DesktopPlusNativeSmoke]::SetWindowPos($main,[IntPtr]::Zero,0,0,1020,720,0x16)
+    [void][OpenDesktopNativeSmoke]::SetWindowPos($main,[IntPtr]::Zero,0,0,1020,720,0x16)
     # Preferences are persistent tabs in the main workspace.
-    [void][DesktopPlusNativeSmoke]::PostMessage($main,0x111,[IntPtr]203,[IntPtr]::Zero)
-    Wait-Until {[DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($main,1103))} 'general tab'
+    [void][OpenDesktopNativeSmoke]::PostMessage($main,0x111,[IntPtr]203,[IntPtr]::Zero)
+    Wait-Until {[OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($main,1103))} 'general tab'
     if ($Capture) { Screenshot $main 'global-general.png' }
-    [void][DesktopPlusNativeSmoke]::PostMessage($main,0x111,[IntPtr]229,[IntPtr]::Zero)
-    Wait-Until {[DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($main,1129))} 'appearance tab'
-    $global=[DesktopPlusNativeSmoke]::GetDlgItem($main,1129)
-    $globalBody=[DesktopPlusNativeSmoke]::GetDlgItem($global,801)
-    [void][DesktopPlusNativeSmoke]::SetText([DesktopPlusNativeSmoke]::GetDlgItem($globalBody,1000),0xC,[IntPtr]::Zero,'invalid')
-    [void][DesktopPlusNativeSmoke]::Send($global,0x111,[IntPtr]1,[IntPtr]::Zero)
-    if ([DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($global,802),0xE,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 0) {throw 'Appearance tab accepted an invalid color'}
+    [void][OpenDesktopNativeSmoke]::PostMessage($main,0x111,[IntPtr]229,[IntPtr]::Zero)
+    Wait-Until {[OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($main,1129))} 'appearance tab'
+    $global=[OpenDesktopNativeSmoke]::GetDlgItem($main,1129)
+    $globalBody=[OpenDesktopNativeSmoke]::GetDlgItem($global,801)
+    [void][OpenDesktopNativeSmoke]::SetText([OpenDesktopNativeSmoke]::GetDlgItem($globalBody,1000),0xC,[IntPtr]::Zero,'invalid')
+    [void][OpenDesktopNativeSmoke]::Send($global,0x111,[IntPtr]1,[IntPtr]::Zero)
+    if ([OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($global,802),0xE,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 0) {throw 'Appearance tab accepted an invalid color'}
     if ($Capture) { Screenshot $main 'global-validation.png' }
-    [void][DesktopPlusNativeSmoke]::SetText([DesktopPlusNativeSmoke]::GetDlgItem($globalBody,1000),0xC,[IntPtr]::Zero,'#242833')
-    [void][DesktopPlusNativeSmoke]::PostMessage($main,0x111,[IntPtr]245,[IntPtr]::Zero)
-    Wait-Until {[DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($main,1145))} 'shortcuts tab'
-    [void][DesktopPlusNativeSmoke]::PostMessage($main,0x111,[IntPtr]229,[IntPtr]::Zero)
-    Wait-Until {[DesktopPlusNativeSmoke]::IsWindowVisible($global)} 'return to appearance'
+    [void][OpenDesktopNativeSmoke]::SetText([OpenDesktopNativeSmoke]::GetDlgItem($globalBody,1000),0xC,[IntPtr]::Zero,'#242833')
+    [void][OpenDesktopNativeSmoke]::PostMessage($main,0x111,[IntPtr]245,[IntPtr]::Zero)
+    Wait-Until {[OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($main,1145))} 'shortcuts tab'
+    [void][OpenDesktopNativeSmoke]::PostMessage($main,0x111,[IntPtr]229,[IntPtr]::Zero)
+    Wait-Until {[OpenDesktopNativeSmoke]::IsWindowVisible($global)} 'return to appearance'
     if ($Capture) { Screenshot $main 'global-appearance.png' }
-    [void][DesktopPlusNativeSmoke]::Send($global,0x111,[IntPtr]1,[IntPtr]::Zero)
-    Wait-Until {[DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($global,802),0xE,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -gt 0} 'saving appearance'
-    [void][DesktopPlusNativeSmoke]::PostMessage($main,0x111,[IntPtr]244,[IntPtr]::Zero)
-    Wait-Until {[DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($main,100))} 'return to overview'
+    [void][OpenDesktopNativeSmoke]::Send($global,0x111,[IntPtr]1,[IntPtr]::Zero)
+    Wait-Until {[OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($global,802),0xE,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -gt 0} 'saving appearance'
+    [void][OpenDesktopNativeSmoke]::PostMessage($main,0x111,[IntPtr]244,[IntPtr]::Zero)
+    Wait-Until {[OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($main,100))} 'return to overview'
     # A short text prompt uses the same form and Cancel must not create a panel.
-    [void][DesktopPlusNativeSmoke]::PostMessage($main,0x111,[IntPtr]201,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::PostMessage($main,0x111,[IntPtr]201,[IntPtr]::Zero)
     Wait-Until {
-        $candidates=[DesktopPlusNativeSmoke]::Windows($process.Id)
-        $script:promptWindow=@($candidates.GetEnumerator() | Where-Object { $_.Key -ne 'DesktopPlus' -and $_.Key -notlike 'Smoke*' -and [DesktopPlusNativeSmoke]::IsWindowVisible($_.Value) -and [DesktopPlusNativeSmoke]::GetDlgItem($_.Value,801) -ne [IntPtr]::Zero } | Select-Object -First 1)
+        $candidates=[OpenDesktopNativeSmoke]::Windows($process.Id)
+        $script:promptWindow=@($candidates.GetEnumerator() | Where-Object { $_.Key -ne 'Open Desktop' -and $_.Key -notlike 'Smoke*' -and [OpenDesktopNativeSmoke]::IsWindowVisible($_.Value) -and [OpenDesktopNativeSmoke]::GetDlgItem($_.Value,801) -ne [IntPtr]::Zero } | Select-Object -First 1)
         $script:promptWindow.Count -eq 1
     } 'unified text prompt'
     $prompt=$script:promptWindow[0].Value
     if ($Capture) { Start-Sleep -Milliseconds 200; Screenshot $prompt 'new-list-dialog.png' }
-    [void][DesktopPlusNativeSmoke]::Send($prompt,0x111,[IntPtr]2,[IntPtr]::Zero)
-    Wait-Until {-not [DesktopPlusNativeSmoke]::IsWindow($prompt)} 'cancel new list'
+    [void][OpenDesktopNativeSmoke]::Send($prompt,0x111,[IntPtr]2,[IntPtr]::Zero)
+    Wait-Until {-not [OpenDesktopNativeSmoke]::IsWindow($prompt)} 'cancel new list'
     if ((Rows $main) -ne 4) {throw 'Cancelling the new-list dialog created a panel'}
 
-    [void][DesktopPlusNativeSmoke]::ShowWindow($windows["DesktopPlus"], 6)
+    [void][OpenDesktopNativeSmoke]::ShowWindow($windows["Open Desktop"], 6)
     $folder = $windows["Smoke folder"]
     Wait-Until { (Rows $folder) -eq 4 } "folder listing"
     Wait-Until { (Rows $windows["Smoke pinned"]) -eq 2 } "pinned items"
     Wait-Until { (Rows $windows["Smoke photos"]) -eq 1 } "photo filter"
     # Activate only the isolated fixture and exercise a real popup before checking its visible frame.
-    [void][DesktopPlusNativeSmoke]::SetWindowPos($folder, [IntPtr](-1), 0, 0, 0, 0, 0x13)
-    [void][DesktopPlusNativeSmoke]::SetForegroundWindow($folder)
-    [void][DesktopPlusNativeSmoke]::Send($folder, 0x86, [IntPtr]1, [IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send($folder, 0x85, [IntPtr]1, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::SetWindowPos($folder, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+    [void][OpenDesktopNativeSmoke]::SetForegroundWindow($folder)
+    [void][OpenDesktopNativeSmoke]::Send($folder, 0x86, [IntPtr]1, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($folder, 0x85, [IntPtr]1, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 150
     Assert-DarkFrame $folder 'active-frame.png'
     $popupPoint = [IntPtr]((240 -shl 16) -bor 180)
-    [void][DesktopPlusNativeSmoke]::PostMessage($folder, 0x7B, $folder, $popupPoint)
-    Wait-Until { [DesktopPlusNativeSmoke]::Popup($process.Id) -ne [IntPtr]::Zero } "opening context menu"
-    if ($Capture) { Screenshot ([DesktopPlusNativeSmoke]::Popup($process.Id)) "context-menu.png" }
-    [void][DesktopPlusNativeSmoke]::PostMessage($folder, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero)
-    Wait-Until { [DesktopPlusNativeSmoke]::Popup($process.Id) -eq [IntPtr]::Zero } "closing context menu"
-    [void][DesktopPlusNativeSmoke]::Send($folder, 0x86, [IntPtr]::Zero, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::PostMessage($folder, 0x7B, $folder, $popupPoint)
+    Wait-Until { [OpenDesktopNativeSmoke]::Popup($process.Id) -ne [IntPtr]::Zero } "opening context menu"
+    if ($Capture) { Screenshot ([OpenDesktopNativeSmoke]::Popup($process.Id)) "context-menu.png" }
+    [void][OpenDesktopNativeSmoke]::PostMessage($folder, 0x1F, [IntPtr]::Zero, [IntPtr]::Zero)
+    Wait-Until { [OpenDesktopNativeSmoke]::Popup($process.Id) -eq [IntPtr]::Zero } "closing context menu"
+    [void][OpenDesktopNativeSmoke]::Send($folder, 0x86, [IntPtr]::Zero, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 100
     Assert-DarkFrame $folder 'context-frame.png' $false
-    [void][DesktopPlusNativeSmoke]::SetWindowPos($folder, [IntPtr](-2), 0, 0, 0, 0, 0x13)
-    if ([DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($windows["Smoke collapsed"], 100))) { throw "Initially collapsed panel shows its list" }
-    $initialRect = New-Object DesktopPlusNativeSmoke+Rect
-    [void][DesktopPlusNativeSmoke]::GetWindowRect($windows["Smoke collapsed"], [ref]$initialRect)
+    [void][OpenDesktopNativeSmoke]::SetWindowPos($folder, [IntPtr](-2), 0, 0, 0, 0, 0x13)
+    if ([OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($windows["Smoke collapsed"], 100))) { throw "Initially collapsed panel shows its list" }
+    $initialRect = New-Object OpenDesktopNativeSmoke+Rect
+    [void][OpenDesktopNativeSmoke]::GetWindowRect($windows["Smoke collapsed"], [ref]$initialRect)
     if (($initialRect.Bottom - $initialRect.Top) -gt 100) { throw "Initially collapsed panel has expanded height" }
     if (($initialRect.Right - $initialRect.Left) -ne 249 -or $initialRect.Top -ne $bottomPanelTop) { throw "Saved panel width or bottom-edge position changed" }
     if ($Capture) { Screenshot $windows["Smoke collapsed"] "initial-collapsed.png" }
-    $tabs = [DesktopPlusNativeSmoke]::GetDlgItem($folder, 101)
-    [void][DesktopPlusNativeSmoke]::Send($tabs, 0x100, [IntPtr]0x27, [IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send($tabs, 0x101, [IntPtr]0x27, [IntPtr]::Zero)
+    $tabs = [OpenDesktopNativeSmoke]::GetDlgItem($folder, 101)
+    [void][OpenDesktopNativeSmoke]::Send($tabs, 0x100, [IntPtr]0x27, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($tabs, 0x101, [IntPtr]0x27, [IntPtr]::Zero)
     Wait-Until { (Rows $folder) -eq 1 } "switching to second tab"
-    [void][DesktopPlusNativeSmoke]::Send($tabs, 0x100, [IntPtr]0x25, [IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send($tabs, 0x101, [IntPtr]0x25, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($tabs, 0x100, [IntPtr]0x25, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($tabs, 0x101, [IntPtr]0x25, [IntPtr]::Zero)
     Wait-Until { (Rows $folder) -eq 4 } "switching back to first tab"
-    [void][DesktopPlusNativeSmoke]::Send($folder, 0x111, [IntPtr]219, [IntPtr]::Zero)
-    Wait-Until { (Height $folder) -eq 48 -and -not [DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($folder,100)) } 'settling collapse animation'
-    $rect = New-Object DesktopPlusNativeSmoke+Rect
-    [void][DesktopPlusNativeSmoke]::GetWindowRect($folder, [ref]$rect)
+    [void][OpenDesktopNativeSmoke]::Send($folder, 0x111, [IntPtr]219, [IntPtr]::Zero)
+    Wait-Until { (Height $folder) -eq 48 -and -not [OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($folder,100)) } 'settling collapse animation'
+    $rect = New-Object OpenDesktopNativeSmoke+Rect
+    [void][OpenDesktopNativeSmoke]::GetWindowRect($folder, [ref]$rect)
     if (($rect.Bottom - $rect.Top) -gt 100) { throw "Collapse did not reduce panel height: $($rect.Bottom - $rect.Top)" }
     foreach ($control in @(100, 102, 103)) {
-        if ([DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($folder, $control))) { throw "Collapsed panel shows content control $control" }
+        if ([OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($folder, $control))) { throw "Collapsed panel shows content control $control" }
     }
-    if (-not [DesktopPlusNativeSmoke]::IsWindowVisible($tabs)) { throw "Collapsed panel lost its header tabs" }
+    if (-not [OpenDesktopNativeSmoke]::IsWindowVisible($tabs)) { throw "Collapsed panel lost its header tabs" }
     if ($Capture) { Screenshot $folder "collapsed.png" }
-    [void][DesktopPlusNativeSmoke]::Send($folder, 0x111, [IntPtr]219, [IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($folder, 0x111, [IntPtr]219, [IntPtr]::Zero)
     Start-Sleep -Milliseconds 600
     if ($Capture) {
         Screenshot $folder "folder.png"
         Screenshot $windows["Smoke photos"] "photos.png"
         Screenshot $windows["Smoke pinned"] "pinned.png"
-        [void][DesktopPlusNativeSmoke]::Send($windows["Smoke collapsed"], 0x111, [IntPtr]219, [IntPtr]::Zero)
+        [void][OpenDesktopNativeSmoke]::Send($windows["Smoke collapsed"], 0x111, [IntPtr]219, [IntPtr]::Zero)
         Start-Sleep -Milliseconds 100
         Screenshot $windows["Smoke collapsed"] "empty.png"
-        [void][DesktopPlusNativeSmoke]::Send($windows["Smoke collapsed"], 0x111, [IntPtr]219, [IntPtr]::Zero)
+        [void][OpenDesktopNativeSmoke]::Send($windows["Smoke collapsed"], 0x111, [IntPtr]219, [IntPtr]::Zero)
     }
     Start-Sleep -Milliseconds 250
     $process.Refresh()
@@ -438,122 +438,122 @@ try {
     Start-Sleep -Milliseconds 1000
     $process.Refresh()
     $idleCpu = $process.TotalProcessorTime.TotalMilliseconds - $cpuStart
-    $search = [DesktopPlusNativeSmoke]::GetDlgItem($folder, 102)
-    [void][DesktopPlusNativeSmoke]::Send($folder, 0x111, [IntPtr]239, [IntPtr]::Zero)
-    Wait-Until { [DesktopPlusNativeSmoke]::IsWindowVisible($search) } "opening compact header search"
+    $search = [OpenDesktopNativeSmoke]::GetDlgItem($folder, 102)
+    [void][OpenDesktopNativeSmoke]::Send($folder, 0x111, [IntPtr]239, [IntPtr]::Zero)
+    Wait-Until { [OpenDesktopNativeSmoke]::IsWindowVisible($search) } "opening compact header search"
     Assert-SearchPlaceholder $folder
-    [void][DesktopPlusNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, "DeepSearchTarget")
+    [void][OpenDesktopNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, "DeepSearchTarget")
     Wait-Until { (Rows $folder) -eq 1 } "recursive indexed search" 7000
-    [void][DesktopPlusNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, "")
+    [void][OpenDesktopNativeSmoke]::SetText($search, 0xC, [IntPtr]::Zero, "")
     Wait-Until { (Rows $folder) -eq 4 } "clearing search"
-    [void][DesktopPlusNativeSmoke]::Send($search, 0x100, [IntPtr]0x1B, [IntPtr]::Zero)
-    Wait-Until { -not [DesktopPlusNativeSmoke]::IsWindowVisible($search) } "closing header search with Escape"
+    [void][OpenDesktopNativeSmoke]::Send($search, 0x100, [IntPtr]0x1B, [IntPtr]::Zero)
+    Wait-Until { -not [OpenDesktopNativeSmoke]::IsWindowVisible($search) } "closing header search with Escape"
     [IO.File]::WriteAllText((Join-Path $files "WatcherAdded.txt"), "watcher test")
     Wait-Until { (Rows $folder) -eq 5 } "filesystem watcher"
     $settingsWindow=Panel-Settings $folder
     Assert-SettingsNavigation $settingsWindow
-    $body=[DesktopPlusNativeSmoke]::GetDlgItem($settingsWindow,801)
+    $body=[OpenDesktopNativeSmoke]::GetDlgItem($settingsWindow,801)
     if ($Capture) { Screenshot $settingsWindow 'settings-general.png' }
     # Keyboard focus reveals controls below the fold without moving the footer.
-    $lastField=[DesktopPlusNativeSmoke]::GetDlgItem($body,1006)
-    [DesktopPlusNativeSmoke]::Focus($lastField)
+    $lastField=[OpenDesktopNativeSmoke]::GetDlgItem($body,1006)
+    [OpenDesktopNativeSmoke]::Focus($lastField)
     Wait-Until {
-        $fieldRect=New-Object DesktopPlusNativeSmoke+Rect;$bodyRect=New-Object DesktopPlusNativeSmoke+Rect
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($lastField,[ref]$fieldRect)
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($body,[ref]$bodyRect)
+        $fieldRect=New-Object OpenDesktopNativeSmoke+Rect;$bodyRect=New-Object OpenDesktopNativeSmoke+Rect
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($lastField,[ref]$fieldRect)
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($body,[ref]$bodyRect)
         $fieldRect.Top -ge $bodyRect.Top -and $fieldRect.Bottom -le $bodyRect.Bottom
     } 'revealing keyboard focus below the fold'
-    [DesktopPlusNativeSmoke]::Focus([DesktopPlusNativeSmoke]::GetDlgItem($body,1000))
+    [OpenDesktopNativeSmoke]::Focus([OpenDesktopNativeSmoke]::GetDlgItem($body,1000))
     Wait-Until {
-        $fieldRect=New-Object DesktopPlusNativeSmoke+Rect;$bodyRect=New-Object DesktopPlusNativeSmoke+Rect
-        [void][DesktopPlusNativeSmoke]::GetWindowRect([DesktopPlusNativeSmoke]::GetDlgItem($body,1000),[ref]$fieldRect)
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($body,[ref]$bodyRect)
+        $fieldRect=New-Object OpenDesktopNativeSmoke+Rect;$bodyRect=New-Object OpenDesktopNativeSmoke+Rect
+        [void][OpenDesktopNativeSmoke]::GetWindowRect([OpenDesktopNativeSmoke]::GetDlgItem($body,1000),[ref]$fieldRect)
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($body,[ref]$bodyRect)
         $fieldRect.Top -ge $bodyRect.Top
     } 'revealing first field again'
 
-    $hidden=[DesktopPlusNativeSmoke]::GetDlgItem($body,1005)
+    $hidden=[OpenDesktopNativeSmoke]::GetDlgItem($body,1005)
     if ($Capture) {
-        [void][DesktopPlusNativeSmoke]::Send($hidden,0x200,[IntPtr]::Zero,[IntPtr]0x00140020)
+        [void][OpenDesktopNativeSmoke]::Send($hidden,0x200,[IntPtr]::Zero,[IntPtr]0x00140020)
         Screenshot $settingsWindow 'settings-hover.png'
-        [void][DesktopPlusNativeSmoke]::Send($hidden,0x2A3,[IntPtr]::Zero,[IntPtr]::Zero)
+        [void][OpenDesktopNativeSmoke]::Send($hidden,0x2A3,[IntPtr]::Zero,[IntPtr]::Zero)
     }
-    [void][DesktopPlusNativeSmoke]::Send($hidden,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
-    if ([DesktopPlusNativeSmoke]::Send($hidden,0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0) { throw 'Styled checkbox did not toggle' }
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]2,[IntPtr]::Zero)
-    Wait-Until { -not [DesktopPlusNativeSmoke]::IsWindow($settingsWindow) } 'cancel settings'
+    [void][OpenDesktopNativeSmoke]::Send($hidden,0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    if ([OpenDesktopNativeSmoke]::Send($hidden,0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 0) { throw 'Styled checkbox did not toggle' }
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]2,[IntPtr]::Zero)
+    Wait-Until { -not [OpenDesktopNativeSmoke]::IsWindow($settingsWindow) } 'cancel settings'
     $settingsWindow=Panel-Settings $folder
-    $body=[DesktopPlusNativeSmoke]::GetDlgItem($settingsWindow,801)
-    if ([DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1005),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1) { throw 'Cancel changed the hidden-files setting' }
-    [void][DesktopPlusNativeSmoke]::SetText([DesktopPlusNativeSmoke]::GetDlgItem($body,1000),0xC,[IntPtr]::Zero,'')
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]1,[IntPtr]::Zero)
-    if (-not [DesktopPlusNativeSmoke]::IsWindowVisible($settingsWindow)) { throw 'Invalid panel name was accepted' }
-    [void][DesktopPlusNativeSmoke]::SetText([DesktopPlusNativeSmoke]::GetDlgItem($body,1000),0xC,[IntPtr]::Zero,'Smoke folder')
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]701,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1008),0x14E,[IntPtr]1,[IntPtr]::Zero)
+    $body=[OpenDesktopNativeSmoke]::GetDlgItem($settingsWindow,801)
+    if ([OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1005),0xF0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -ne 1) { throw 'Cancel changed the hidden-files setting' }
+    [void][OpenDesktopNativeSmoke]::SetText([OpenDesktopNativeSmoke]::GetDlgItem($body,1000),0xC,[IntPtr]::Zero,'')
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]1,[IntPtr]::Zero)
+    if (-not [OpenDesktopNativeSmoke]::IsWindowVisible($settingsWindow)) { throw 'Invalid panel name was accepted' }
+    [void][OpenDesktopNativeSmoke]::SetText([OpenDesktopNativeSmoke]::GetDlgItem($body,1000),0xC,[IntPtr]::Zero,'Smoke folder')
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]701,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1008),0x14E,[IntPtr]1,[IntPtr]::Zero)
     if ($Capture) { Screenshot $settingsWindow 'settings-view.png' }
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]702,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1017),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]702,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1017),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
     if ($Capture) { Screenshot $settingsWindow 'settings-header.png' }
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]703,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1019),0x14E,[IntPtr]2,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1020),0x14E,[IntPtr]1,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1021),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1022),0x14E,[IntPtr]1,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]703,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1019),0x14E,[IntPtr]2,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1020),0x14E,[IntPtr]1,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1021),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1022),0x14E,[IntPtr]1,[IntPtr]::Zero)
     if ($Capture) { Screenshot $settingsWindow 'settings-behavior.png' }
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]704,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1024),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]704,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1024),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
     if ($Capture) { Screenshot $settingsWindow 'settings-columns.png' }
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]1,[IntPtr]::Zero)
-    Wait-Until { -not [DesktopPlusNativeSmoke]::IsWindow($settingsWindow) } 'saving panel settings'
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]1,[IntPtr]::Zero)
+    Wait-Until { -not [OpenDesktopNativeSmoke]::IsWindow($settingsWindow) } 'saving panel settings'
     Wait-Until { (Rows $folder) -eq 6 } 'parent navigation item'
-    if ([DesktopPlusNativeSmoke]::IsWindowVisible([DesktopPlusNativeSmoke]::GetDlgItem($folder,231))) { throw 'Close-button preference did not apply' }
-    $list=[DesktopPlusNativeSmoke]::GetDlgItem($folder,100)
-    if ([DesktopPlusNativeSmoke]::Send($list,0x101D,[IntPtr]2,[IntPtr]::Zero).ToInt32() -ne 0) { throw 'Size column remains visible' }
+    if ([OpenDesktopNativeSmoke]::IsWindowVisible([OpenDesktopNativeSmoke]::GetDlgItem($folder,231))) { throw 'Close-button preference did not apply' }
+    $list=[OpenDesktopNativeSmoke]::GetDlgItem($folder,100)
+    if ([OpenDesktopNativeSmoke]::Send($list,0x101D,[IntPtr]2,[IntPtr]::Zero).ToInt32() -ne 0) { throw 'Size column remains visible' }
     $lockedPoint=[IntPtr]((100 -shl 16) -bor 42)
-    if ([DesktopPlusNativeSmoke]::Send($folder,0x84,[IntPtr]::Zero,$lockedPoint).ToInt32() -ne 1) { throw 'Locked panel still exposes resize edges' }
-    [void][DesktopPlusNativeSmoke]::Send($folder,0xA3,[IntPtr]2,[IntPtr]::Zero)
+    if ([OpenDesktopNativeSmoke]::Send($folder,0x84,[IntPtr]::Zero,$lockedPoint).ToInt32() -ne 1) { throw 'Locked panel still exposes resize edges' }
+    [void][OpenDesktopNativeSmoke]::Send($folder,0xA3,[IntPtr]2,[IntPtr]::Zero)
     if ((Height $folder) -lt 100) { throw 'Button-only collapse responds to a double-click' }
     if ($Capture) { Screenshot $folder 'settings-applied.png' }
     $settingsWindow=Panel-Settings $folder
-    $body=[DesktopPlusNativeSmoke]::GetDlgItem($settingsWindow,801)
-    [void][DesktopPlusNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]701,[IntPtr]::Zero)
-    [void][DesktopPlusNativeSmoke]::Send([DesktopPlusNativeSmoke]::GetDlgItem($body,1010),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
-    Wait-Until { -not [DesktopPlusNativeSmoke]::IsWindow($settingsWindow) -and (Height $folder) -ge 220 -and (Height $folder) -lt 500 } 'fitting panel height to loaded rows'
-    $cursor=New-Object DesktopPlusNativeSmoke+Point
-    [void][DesktopPlusNativeSmoke]::GetCursorPos([ref]$cursor)
+    $body=[OpenDesktopNativeSmoke]::GetDlgItem($settingsWindow,801)
+    [void][OpenDesktopNativeSmoke]::Send($settingsWindow,0x111,[IntPtr]701,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::Send([OpenDesktopNativeSmoke]::GetDlgItem($body,1010),0xF5,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-Until { -not [OpenDesktopNativeSmoke]::IsWindow($settingsWindow) -and (Height $folder) -ge 220 -and (Height $folder) -lt 500 } 'fitting panel height to loaded rows'
+    $cursor=New-Object OpenDesktopNativeSmoke+Point
+    [void][OpenDesktopNativeSmoke]::GetCursorPos([ref]$cursor)
     try {
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(670,60)
-        [void][DesktopPlusNativeSmoke]::Send($folder,0x111,[IntPtr]219,[IntPtr]::Zero)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(670,60)
+        [void][OpenDesktopNativeSmoke]::Send($folder,0x111,[IntPtr]219,[IntPtr]::Zero)
         Wait-Until { (Height $folder) -eq 48 } 'collapse before hover'
         Wait-Until {
             $saved=Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json
             $saved.Windows[0].IsCollapsed -and $saved.Windows[0].Height -eq 48
         } 'saving the collapsed geometry before hover'
-        [void][DesktopPlusNativeSmoke]::SetWindowPos($folder,[IntPtr](-1),0,0,0,0,0x43)
-        [void][DesktopPlusNativeSmoke]::SetForegroundWindow($folder)
-        [DesktopPlusNativeSmoke]::Expose($folder)
-        [void][DesktopPlusNativeSmoke]::DwmFlush()
+        [void][OpenDesktopNativeSmoke]::SetWindowPos($folder,[IntPtr](-1),0,0,0,0,0x43)
+        [void][OpenDesktopNativeSmoke]::SetForegroundWindow($folder)
+        [OpenDesktopNativeSmoke]::Expose($folder)
+        [void][OpenDesktopNativeSmoke]::DwmFlush()
         Wait-Until {
-            [void][DesktopPlusNativeSmoke]::SetCursorPos(120,104)
-            [void][DesktopPlusNativeSmoke]::Send($folder,0x20,$folder,[IntPtr]0x2000001)
+            [void][OpenDesktopNativeSmoke]::SetCursorPos(120,104)
+            [void][OpenDesktopNativeSmoke]::Send($folder,0x20,$folder,[IntPtr]0x2000001)
             (Height $folder) -gt 100
         } 'expand on mouse hover'
         if ($Capture) { Screenshot $folder 'hover-expanded.png' }
         Start-Sleep -Milliseconds 210
         $expandedHeight=Height $folder
-        $expandedBounds=New-Object DesktopPlusNativeSmoke+Rect
-        [void][DesktopPlusNativeSmoke]::GetWindowRect($folder,[ref]$expandedBounds)
+        $expandedBounds=New-Object OpenDesktopNativeSmoke+Rect
+        [void][OpenDesktopNativeSmoke]::GetWindowRect($folder,[ref]$expandedBounds)
         # Switching tabs must preserve hover expansion, including its saved return bounds.
         foreach ($switch in @(@{ Key=0x27; Index=1; Rows=2 }, @{ Key=0x25; Index=0; Rows=6 })) {
-            [void][DesktopPlusNativeSmoke]::Send($tabs,0x100,[IntPtr]$switch.Key,[IntPtr]::Zero)
-            [void][DesktopPlusNativeSmoke]::Send($tabs,0x101,[IntPtr]$switch.Key,[IntPtr]::Zero)
+            [void][OpenDesktopNativeSmoke]::Send($tabs,0x100,[IntPtr]$switch.Key,[IntPtr]::Zero)
+            [void][OpenDesktopNativeSmoke]::Send($tabs,0x101,[IntPtr]$switch.Key,[IntPtr]::Zero)
             $tabWatch=[Diagnostics.Stopwatch]::StartNew()
             do {
-                $tabBounds=New-Object DesktopPlusNativeSmoke+Rect
-                [void][DesktopPlusNativeSmoke]::GetWindowRect($folder,[ref]$tabBounds)
+                $tabBounds=New-Object OpenDesktopNativeSmoke+Rect
+                [void][OpenDesktopNativeSmoke]::GetWindowRect($folder,[ref]$tabBounds)
                 if ($tabBounds.Left -ne $expandedBounds.Left -or $tabBounds.Top -ne $expandedBounds.Top -or
                     $tabBounds.Right -ne $expandedBounds.Right -or $tabBounds.Bottom -ne $expandedBounds.Bottom -or
-                    -not [DesktopPlusNativeSmoke]::IsWindowVisible($list)) {
+                    -not [OpenDesktopNativeSmoke]::IsWindowVisible($list)) {
                     throw 'Switching tabs interrupted hover expansion'
                 }
                 Start-Sleep -Milliseconds 10
@@ -564,17 +564,17 @@ try {
                 $saved.Windows[0].Height -ne 48) { throw 'Tab switching persisted temporary hover geometry' }
         }
         if ($Capture) { Screenshot $folder 'hover-tab-switch.png' }
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(670,60)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(670,60)
         Start-Sleep -Milliseconds 55
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(120,104)
-        [void][DesktopPlusNativeSmoke]::Send($folder,0x20,$folder,[IntPtr]0x2000001)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(120,104)
+        [void][OpenDesktopNativeSmoke]::Send($folder,0x20,$folder,[IntPtr]0x2000001)
         Wait-Until { (Height $folder) -eq $expandedHeight } 'reversing hover collapse on re-entry'
         $leave=[Diagnostics.Stopwatch]::StartNew()
-        [void][DesktopPlusNativeSmoke]::SetCursorPos(670,60)
+        [void][OpenDesktopNativeSmoke]::SetCursorPos(670,60)
         Wait-Until { (Height $folder) -eq 48 } 'collapse after pointer leaves'
         $hoverCloseMs=$leave.ElapsedMilliseconds
         if ($hoverCloseMs -gt 350) {throw "Hover collapse is delayed: $hoverCloseMs ms"}
-    } finally { [void][DesktopPlusNativeSmoke]::SetCursorPos($cursor.X,$cursor.Y) }
+    } finally { [void][OpenDesktopNativeSmoke]::SetCursorPos($cursor.X,$cursor.Y) }
     # Rounded geometry can reach its endpoint just before the final timer tick.
     # Also allow any hover caused by restoring the real cursor to finish.
     Start-Sleep -Milliseconds 250
@@ -584,7 +584,7 @@ try {
         $saved = Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json
         $saved.Windows[0].IsCollapsed -and $saved.Windows[0].Tabs[0].ExpandOnHover
     } 'persisting panel settings'
-    [void][DesktopPlusNativeSmoke]::PostMessage($windows['DesktopPlus'],0x113,[IntPtr]3,[IntPtr]::Zero)
+    [void][OpenDesktopNativeSmoke]::PostMessage($windows['Open Desktop'],0x113,[IntPtr]3,[IntPtr]::Zero)
     if (-not $process.WaitForExit(15000)) { throw "Native app did not finish smoke test" }
     if ($process.ExitCode -ne 0) { throw "Native process exited with $($process.ExitCode)" }
     $report = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json

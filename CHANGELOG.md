@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.1] - Unreleased
+
+### Changed
+
+- Rename the app to Open Desktop and update the window, tray, translations, Windows metadata, icon, installer and project links.
+- Keep existing settings, backups, sorted files and installations in place. The updater now follows the same GitHub repository by ID across the name change.
+- Use OpenDesktop.exe for new installations and portable packages. Existing installations keep their executable path. See [upgrading](README.md#upgrading-to-open-desktop) for the transition from earlier versions.
+
 ## [2.3.0] - 2026-11-16
 
 ### Added

@@ -4,14 +4,14 @@ Free code signing provided by SignPath.io, certificate by SignPath Foundation.
 
 ## Project scope
 
-This policy applies to DesktopPlus and all binaries produced from this repository:
+This policy applies to Open Desktop and all binaries produced from this repository:
 
-- Repository: `https://github.com/Koala280/DesktopPlus`
+- Repository: `https://github.com/Koala280/OpenDesktop`
 - Project owner and maintainer: [Koala280](https://github.com/Koala280)
 
 ## Team roles
 
-DesktopPlus is maintained by one person. Roles are assigned as follows:
+Open Desktop is maintained by one person. Roles are assigned as follows:
 
 - Committer and reviewer: [Koala280](https://github.com/Koala280)
 - Approver: [Koala280](https://github.com/Koala280)

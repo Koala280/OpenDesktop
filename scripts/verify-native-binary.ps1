@@ -35,10 +35,15 @@ while ((U32 ($descriptor + 12)) -ne 0) {
     $descriptor += 20
 }
 foreach ($library in $imports) {
-    if ($library -match '(?i)^(mscoree|coreclr|hostfxr|desktopplus_core|webview2loader|vcruntime\d*|msvcp\d*)\.dll$') {
+    if ($library -match '(?i)^(mscoree|coreclr|hostfxr|desktopplus_core|open_desktop_core|webview2loader|vcruntime\d*|msvcp\d*)\.dll$') {
         throw "Unexpected runtime dependency: $library"
     }
 }
-$version = [Diagnostics.FileVersionInfo]::GetVersionInfo($Executable).ProductVersion
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Executable)
+if ($info.ProductName -cne 'Open Desktop' -or $info.OriginalFilename -cne 'OpenDesktop.exe' -or
+    $info.FileDescription -cnotlike 'Open Desktop*') {
+    throw 'Unexpected Open Desktop executable metadata.'
+}
+$version = $info.ProductVersion
 Write-Host "Verified native Windows GUI executable: $version, $($bytes.Length) bytes, no CLR header."
 Write-Host "Imports: $($imports -join ', ')"

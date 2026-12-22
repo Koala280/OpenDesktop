@@ -3,6 +3,7 @@ param(
     [ValidateSet("win-x64", "win-arm64", "win-x86")][string]$RuntimeIdentifier = "win-x64",
     [ValidateSet("Release", "Debug")][string]$Configuration = "Release",
     [switch]$SkipInstaller,
+    [switch]$IncludeLegacyUpdate,
     [switch]$SignArtifacts,
     [string]$SignToolPath = "",
     [string]$CertificatePath = "",
@@ -104,13 +105,31 @@ function Write-ChecksumFile {
     $lines = New-Object System.Collections.Generic.List[string]
     foreach ($artifact in $ArtifactPaths)
     {
-        if (-not (Test-Path $artifact)) { continue }
+        if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) { throw "Missing artifact: $artifact" }
         $hash = (Get-FileHash -Algorithm SHA256 -Path $artifact).Hash.ToLowerInvariant()
         $name = Split-Path -Leaf $artifact
         $lines.Add("$hash *$name")
     }
 
     $lines | Set-Content -Path $OutputPath -Encoding UTF8
+}
+
+function Write-PortablePackage {
+    param([string]$Destination, [string]$EntryName)
+
+    # Keep both the regular archive and the optional update alias limited to
+    # the exact same verified executable and the repository's license.
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $stream = [IO.File]::Create($Destination)
+    try {
+        $archive = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $publishedExe, $EntryName)
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Join-Path $publishDir 'LICENSE'), 'LICENSE')
+        } finally { $archive.Dispose() }
+    } finally { $stream.Dispose() }
+    Write-Host "Portable package created: $Destination"
 }
 
 Require-Command -Name "cargo"
@@ -121,27 +140,33 @@ $manifestFile = Join-Path $repoRoot "Cargo.toml"
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $metadata = & cargo metadata --locked --no-deps --format-version 1 --manifest-path $manifestFile | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw "Cannot read the Cargo package version." }
-    $Version = ($metadata.packages | Where-Object name -eq desktopplus).version
+    $Version = ($metadata.packages | Where-Object name -eq 'open-desktop').version
 }
 Assert-SemVer -InputVersion $Version
 $targetTriple = @{ "win-x64" = "x86_64-pc-windows-msvc"; "win-arm64" = "aarch64-pc-windows-msvc"; "win-x86" = "i686-pc-windows-msvc" }[$RuntimeIdentifier]
 if (-not $SkipInstaller -and $RuntimeIdentifier -ne "win-x64") {
     throw "The installer targets x64. Use -SkipInstaller for other architectures."
 }
-$issPath = Join-Path $repoRoot "installer\DesktopPlus.iss"
+$issPath = Join-Path $repoRoot "installer\OpenDesktop.iss"
 
 $artifactsRoot = Join-Path $repoRoot "artifacts"
 $publishRoot = Join-Path $artifactsRoot "publish"
 $publishDir = Join-Path $publishRoot $RuntimeIdentifier
 $installerDir = Join-Path $artifactsRoot "installer"
-$portableZip = Join-Path $artifactsRoot "DesktopPlus-$Version-$RuntimeIdentifier-portable.zip"
+$portableZip = Join-Path $artifactsRoot "OpenDesktop-$Version-$RuntimeIdentifier-portable.zip"
+$legacyZip = Join-Path $artifactsRoot "DesktopPlus-$Version-$RuntimeIdentifier-portable.zip"
 $checksumsFile = Join-Path $artifactsRoot "SHA256SUMS.txt"
 $manifestPath = Join-Path $artifactsRoot "release-manifest.json"
-$publishedExe = Join-Path $publishDir "DesktopPlus.exe"
-$installerExe = Join-Path $installerDir "DesktopPlus-Setup-$Version.exe"
+$publishedExe = Join-Path $publishDir "OpenDesktop.exe"
+$installerExe = Join-Path $installerDir "OpenDesktop-Setup-$Version.exe"
 
 if ($SignArtifacts)
 {
+    if ([string]::IsNullOrWhiteSpace($CertificatePassword))
+    {
+        $CertificatePassword = [Environment]::GetEnvironmentVariable("OPEN_DESKTOP_SIGN_CERT_PASSWORD")
+    }
+    # Retain the credential name used by existing signing environments.
     if ([string]::IsNullOrWhiteSpace($CertificatePassword))
     {
         $CertificatePassword = [Environment]::GetEnvironmentVariable("DP_SIGN_CERT_PASSWORD")
@@ -149,50 +174,31 @@ if ($SignArtifacts)
 
     if ([string]::IsNullOrWhiteSpace($CertificatePath) -or [string]::IsNullOrWhiteSpace($CertificatePassword))
     {
-        throw "When -SignArtifacts is used, -CertificatePath and -CertificatePassword (or env:DP_SIGN_CERT_PASSWORD) are required."
+        throw "When -SignArtifacts is used, -CertificatePath and -CertificatePassword (or env:OPEN_DESKTOP_SIGN_CERT_PASSWORD) are required."
     }
 }
 
-New-Item -ItemType Directory -Force -Path $artifactsRoot, $publishRoot, $installerDir | Out-Null
-if (Test-Path $publishDir)
-{
-    $resolvedPublishDir = (Resolve-Path -LiteralPath $publishDir).Path
-    $expectedPublishDir = [IO.Path]::GetFullPath((Join-Path $repoRoot "artifacts\publish\$RuntimeIdentifier"))
-    if ($resolvedPublishDir -ne $expectedPublishDir -or
-        ((Get-Item -LiteralPath $publishDir).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-        ((Get-Item -LiteralPath $publishRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
-        ((Get-Item -LiteralPath $artifactsRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Refusing to clean an unexpected publish directory: $resolvedPublishDir"
+foreach ($directory in @($artifactsRoot, $publishRoot, $publishDir, $installerDir)) {
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    if (((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Unexpected redirected build directory: $directory"
     }
-    Remove-Item -LiteralPath $resolvedPublishDir -Recurse -Force
 }
 
-Write-Host "Building native Rust DesktopPlus ($Configuration / $targetTriple / version $Version)..."
-$previousVersion = $env:DESKTOPPLUS_VERSION
-$previousTargetDir = $env:CARGO_TARGET_DIR
-Push-Location $repoRoot
-try {
-    $env:DESKTOPPLUS_VERSION = $Version
-    $env:CARGO_TARGET_DIR = Join-Path $repoRoot "target"
-    $cargoArgs = @("build", "--locked", "--manifest-path", $manifestFile, "-p", "desktopplus", "--target", $targetTriple)
-    if ($Configuration -eq "Release") { $cargoArgs += "--release" }
-    & cargo @cargoArgs
-    if ($LASTEXITCODE -ne 0) { throw "Cargo build failed. Install the $targetTriple Rust target and matching MSVC build tools." }
-    New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
-    $binary = Join-Path $repoRoot "target\$targetTriple\$($Configuration.ToLowerInvariant())\DesktopPlus.exe"
-    Copy-Item -LiteralPath $binary -Destination $publishedExe
-    Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination $publishDir
-} finally {
-    $env:DESKTOPPLUS_VERSION = $previousVersion
-    $env:CARGO_TARGET_DIR = $previousTargetDir
-    Pop-Location
-}
+Write-Host "Building native Rust Open Desktop ($Configuration / $targetTriple / version $Version)..."
+& (Join-Path $scriptRoot "build-native.ps1") -Configuration $Configuration -TargetTriple $targetTriple -Version $Version -IncludeLegacyUpdate:$IncludeLegacyUpdate
+$binary = Join-Path $repoRoot "target\$targetTriple\$($Configuration.ToLowerInvariant())\OpenDesktop.exe"
+Copy-Item -LiteralPath $binary -Destination $publishedExe
+Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination $publishDir
 
 if (-not (Test-Path $publishedExe))
 {
     throw "Expected published executable not found: $publishedExe"
 }
 & (Join-Path $scriptRoot "verify-native-binary.ps1") -Executable $publishedExe
+if ((Get-Item -LiteralPath $publishedExe).VersionInfo.ProductVersion -cne $Version) {
+    throw 'The packaged executable version does not match the release manifest.'
+}
 
 $resolvedSignTool = $null
 if ($SignArtifacts)
@@ -207,13 +213,10 @@ if ($SignArtifacts)
         -Digest $DigestAlgorithm
 }
 
-if (Test-Path $portableZip)
-{
-    Remove-Item -Path $portableZip -Force
+Write-PortablePackage -Destination $portableZip -EntryName 'OpenDesktop.exe'
+if ($IncludeLegacyUpdate) {
+    Write-PortablePackage -Destination $legacyZip -EntryName 'DesktopPlus.exe'
 }
-
-Compress-Archive -Path (Join-Path $publishDir "*") -DestinationPath $portableZip -Force
-Write-Host "Portable package created: $portableZip"
 
 $builtInstaller = $false
 if (-not $SkipInstaller)
@@ -244,12 +247,12 @@ if (-not $SkipInstaller)
             "/DMyOutputDir=$installerDir" `
             $issPath
 
-        if ($LASTEXITCODE -ne 0)
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installerExe -PathType Leaf))
         {
             throw "Inno Setup build failed."
         }
 
-        if ($SignArtifacts -and (Test-Path $installerExe))
+        if ($SignArtifacts)
         {
             Sign-File `
                 -ToolPath $resolvedSignTool `
@@ -269,6 +272,7 @@ else
 
 $artifactList = New-Object System.Collections.Generic.List[string]
 $artifactList.Add($portableZip)
+if ($IncludeLegacyUpdate) { $artifactList.Add($legacyZip) }
 if ($builtInstaller)
 {
     $artifactList.Add($installerExe)
@@ -281,7 +285,7 @@ if (Get-Command git -ErrorAction SilentlyContinue)
 {
     try
     {
-        $commitSha = (git rev-parse --short HEAD 2>$null).Trim()
+        $commitSha = (git -C $repoRoot rev-parse --short HEAD 2>$null).Trim()
     }
     catch
     {
@@ -293,7 +297,9 @@ else
     $commitSha = ""
 }
 
+$artifactList.Add($checksumsFile)
 $manifest = [ordered]@{
+    product = "Open Desktop"
     version = $Version
     runtimeIdentifier = $RuntimeIdentifier
     configuration = $Configuration
@@ -301,11 +307,10 @@ $manifest = [ordered]@{
     targetTriple = $targetTriple
     buildTimeUtc = (Get-Date).ToUniversalTime().ToString("o")
     commit = $commitSha
-    artifacts = @(
-        @{ path = $portableZip; exists = (Test-Path $portableZip) },
-        @{ path = $installerExe; exists = $builtInstaller },
-        @{ path = $checksumsFile; exists = (Test-Path $checksumsFile) }
-    )
+    artifacts = @(foreach ($file in $artifactList) {
+        # GitHub release assets use basenames. Never publish build-machine paths.
+        [ordered]@{ path = (Split-Path -Leaf $file); exists = (Test-Path -LiteralPath $file) }
+    })
 }
 
 $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path $manifestPath -Encoding UTF8

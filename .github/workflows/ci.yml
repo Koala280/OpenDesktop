@@ -20,6 +20,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify source and ignore rules
+        run: ./scripts/verify-source-tree.ps1
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -35,7 +38,7 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Build (Release)
-        run: cargo build --locked --release -p desktopplus
+        run: cargo build --locked --release -p open-desktop
 
       - name: Native UI smoke test
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gui_tests }}
@@ -45,4 +48,4 @@ jobs:
       - name: Native display and input test
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_gui_tests }}
         shell: pwsh
-        run: ./scripts/test-native-display.ps1 -Executable target/release/DesktopPlus.exe
+        run: ./scripts/test-native-display.ps1 -Executable target/release/OpenDesktop.exe

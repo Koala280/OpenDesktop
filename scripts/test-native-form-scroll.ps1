@@ -1,7 +1,7 @@
 param([string]$Executable = "")
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not $Executable) { $Executable = Join-Path $repoRoot 'target\debug\DesktopPlus.exe' }
+if (-not $Executable) { $Executable = Join-Path $repoRoot 'target\debug\OpenDesktop.exe' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $runRoot = Join-Path $repoRoot ('artifacts\form-scroll-tests\' + [Guid]::NewGuid().ToString('N'))
 $files = Join-Path $runRoot 'Downloads'

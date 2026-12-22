@@ -1,4 +1,4 @@
-﻿param([string]$Executable='target/debug/DesktopPlus.exe',[switch]$HoverOnly)
+﻿param([string]$Executable='target/debug/OpenDesktop.exe',[switch]$HoverOnly)
 $ErrorActionPreference='Stop'
 $repo=Split-Path -Parent $PSScriptRoot
 $Executable=(Resolve-Path -LiteralPath $Executable).Path
@@ -42,7 +42,7 @@ $settings=Join-Path $run 'settings.json';$report=Join-Path $run 'report.json'
 )} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $settings -Encoding UTF8
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System;using System.Text;using System.Runtime.InteropServices;using System.Collections.Generic;
-public static class DPDisplayTest {
+public static class ODDisplayTest {
  public delegate bool CB(IntPtr h,IntPtr l);
  [DllImport("user32.dll")]static extern bool EnumWindows(CB cb,IntPtr l);
  [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
@@ -105,93 +105,93 @@ public static class DPDisplayTest {
 }
 '@
 function Wait-For([scriptblock]$Test,[string]$Description) {$timer=[Diagnostics.Stopwatch]::StartNew();while (-not (& $Test)) {if ($timer.ElapsedMilliseconds -gt 6000) {throw "Timed out: $Description"};Start-Sleep -Milliseconds 50}}
-function Bounds([IntPtr]$h) {$r=New-Object DPDisplayTest+Rect;[void][DPDisplayTest]::GetWindowRect($h,[ref]$r);return $r}
+function Bounds([IntPtr]$h) {$r=New-Object ODDisplayTest+Rect;[void][ODDisplayTest]::GetWindowRect($h,[ref]$r);return $r}
 function Width([IntPtr]$h) {$r=Bounds $h;return $r.Right-$r.Left}
 function Height([IntPtr]$h) {$r=Bounds $h;return $r.Bottom-$r.Top}
-function Scroll([IntPtr]$h,[int]$axis=1) {$s=New-Object DPDisplayTest+Scroll;$s.Size=28;$s.Mask=0x17;[void][DPDisplayTest]::GetScrollInfo($h,$axis,[ref]$s);return $s}
-function Zoom([IntPtr]$h,[int]$steps) {$delta=($steps*120)-band 0xFFFF;[void][DPDisplayTest]::Send($h,0x20A,[IntPtr](($delta -shl 16)-bor 8),[IntPtr]::Zero)}
-function Capture([IntPtr]$h,[string]$name) {$r=Bounds $h;$b=New-Object Drawing.Bitmap ($r.Right-$r.Left),($r.Bottom-$r.Top);$g=[Drawing.Graphics]::FromImage($b);$dc=$g.GetHdc();try{[void][DPDisplayTest]::PrintWindow($h,$dc,2)}finally{$g.ReleaseHdc($dc)};$b.Save((Join-Path $run $name),[Drawing.Imaging.ImageFormat]::Png);$g.Dispose();$b.Dispose()}
+function Scroll([IntPtr]$h,[int]$axis=1) {$s=New-Object ODDisplayTest+Scroll;$s.Size=28;$s.Mask=0x17;[void][ODDisplayTest]::GetScrollInfo($h,$axis,[ref]$s);return $s}
+function Zoom([IntPtr]$h,[int]$steps) {$delta=($steps*120)-band 0xFFFF;[void][ODDisplayTest]::Send($h,0x20A,[IntPtr](($delta -shl 16)-bor 8),[IntPtr]::Zero)}
+function Capture([IntPtr]$h,[string]$name) {$r=Bounds $h;$b=New-Object Drawing.Bitmap ($r.Right-$r.Left),($r.Bottom-$r.Top);$g=[Drawing.Graphics]::FromImage($b);$dc=$g.GetHdc();try{[void][ODDisplayTest]::PrintWindow($h,$dc,2)}finally{$g.ReleaseHdc($dc)};$b.Save((Join-Path $run $name),[Drawing.Imaging.ImageFormat]::Png);$g.Dispose();$b.Dispose()}
 $process=Start-Process -FilePath $Executable -ArgumentList @('--settings',('"'+$settings+'"'),'--smoke-test',('"'+$report+'"')) -WindowStyle Hidden -PassThru
-$cursor=New-Object DPDisplayTest+Point;[void][DPDisplayTest]::GetCursorPos([ref]$cursor)
+$cursor=New-Object ODDisplayTest+Point;[void][ODDisplayTest]::GetCursorPos([ref]$cursor)
 try {
-    Wait-For {([DPDisplayTest]::Windows($process.Id)).ContainsKey('Display photos')} 'windows'
-    $windows=[DPDisplayTest]::Windows($process.Id);$panel=$windows['Display icons'];$list=[DPDisplayTest]::GetDlgItem($panel,100)
-    [void][DPDisplayTest]::ShowWindow($windows['DesktopPlus'],0)
-    foreach ($name in @('Display icons','Display details','Display photos')) {[void][DPDisplayTest]::ShowWindow($windows[$name],4)}
-    Wait-For {[DPDisplayTest]::Send($list,0x1004,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 30} 'shortcut listing'
+    Wait-For {([ODDisplayTest]::Windows($process.Id)).ContainsKey('Display photos')} 'windows'
+    $windows=[ODDisplayTest]::Windows($process.Id);$panel=$windows['Display icons'];$list=[ODDisplayTest]::GetDlgItem($panel,100)
+    [void][ODDisplayTest]::ShowWindow($windows['Open Desktop'],0)
+    foreach ($name in @('Display icons','Display details','Display photos')) {[void][ODDisplayTest]::ShowWindow($windows[$name],4)}
+    Wait-For {[ODDisplayTest]::Send($list,0x1004,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 30} 'shortcut listing'
     Wait-For {
         Capture $panel 'icons-100.png'
         $bitmap=[Drawing.Bitmap]::FromFile((Join-Path $run 'icons-100.png'));$green=@(0,0)
         try {foreach ($x in 20..195) {foreach ($y in 60..120) {$p=$bitmap.GetPixel($x,$y);if ($p.G -gt 150 -and $p.R -lt 70 -and $p.B -lt 120){$green[[int]($x -ge 110)]++}}}}finally{$bitmap.Dispose()}
         $green[0] -gt 200 -and $green[1] -gt 200
     } 'high resolution application and URL shortcut icons'
-    [void][DPDisplayTest]::SetWindowPos($panel,[IntPtr](-1),0,0,0,0,0x43)
-    [void][DPDisplayTest]::SetForegroundWindow($panel)
+    [void][ODDisplayTest]::SetWindowPos($panel,[IntPtr](-1),0,0,0,0,0x43)
+    [void][ODDisplayTest]::SetForegroundWindow($panel)
     $hoverResults=@()
     foreach ($id in @(214,239,219,231)) {
-        $button=[DPDisplayTest]::GetDlgItem($panel,$id)
-        $samples=[DPDisplayTest]::HoverFrames($button,(Bounds $button),$false,(Join-Path $run "hover-button-$id-failure.png"))
+        $button=[ODDisplayTest]::GetDlgItem($panel,$id)
+        $samples=[ODDisplayTest]::HoverFrames($button,(Bounds $button),$false,(Join-Path $run "hover-button-$id-failure.png"))
         $hoverResults+=@{control=$id;baseline=$samples[0];minimum=$samples[1];frames=$samples[2]}
     }
     $area=Bounds $list;$area.Left+=20;$area.Top+=8;$area.Right=$area.Left+60;$area.Bottom=$area.Top+52
-    $samples=[DPDisplayTest]::HoverFrames($list,$area,$true,(Join-Path $run 'hover-file-icon-failure.png'))
+    $samples=[ODDisplayTest]::HoverFrames($list,$area,$true,(Join-Path $run 'hover-file-icon-failure.png'))
     $hoverResults+=@{control='file-icon';baseline=$samples[0];minimum=$samples[1];frames=$samples[2]}
     $hoverResults | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'hover-frames.json') -Encoding UTF8
-    [void][DPDisplayTest]::SetWindowPos($panel,[IntPtr](-2),0,0,0,0,0x13)
+    [void][ODDisplayTest]::SetWindowPos($panel,[IntPtr](-2),0,0,0,0,0x13)
     if ($HoverOnly) {
         Write-Host "Native hover passed: $(Join-Path $run 'hover-frames.json')"
         return
     }
-    $grip=[DPDisplayTest]::GetDlgItem($panel,242)
+    $grip=[ODDisplayTest]::GetDlgItem($panel,242)
     if ($grip -eq [IntPtr]::Zero) {throw 'Resize grip is missing'}
     $handle=Bounds $grip;$dragX=$handle.Left+10;$dragY=$handle.Top+10
-    [void][DPDisplayTest]::SetCursorPos($dragX,$dragY)
-    [void][DPDisplayTest]::Send($grip,0x201,[IntPtr]1,[IntPtr]::Zero)
-    [void][DPDisplayTest]::SetCursorPos(($dragX+30),($dragY+20))
-    [void][DPDisplayTest]::Send($grip,0x200,[IntPtr]1,[IntPtr]::Zero)
-    [void][DPDisplayTest]::Send($grip,0x202,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void][ODDisplayTest]::SetCursorPos($dragX,$dragY)
+    [void][ODDisplayTest]::Send($grip,0x201,[IntPtr]1,[IntPtr]::Zero)
+    [void][ODDisplayTest]::SetCursorPos(($dragX+30),($dragY+20))
+    [void][ODDisplayTest]::Send($grip,0x200,[IntPtr]1,[IntPtr]::Zero)
+    [void][ODDisplayTest]::Send($grip,0x202,[IntPtr]::Zero,[IntPtr]::Zero)
     Wait-For {(Width $panel) -eq 450 -and (Height $panel) -eq 500} 'manual resize grip drag'
-    [void][DPDisplayTest]::Send($grip,0x203,[IntPtr]1,[IntPtr]::Zero)
+    [void][ODDisplayTest]::Send($grip,0x203,[IntPtr]1,[IntPtr]::Zero)
     Wait-For {(Width $panel) -lt 450} 'first double-click fits width'
     $fittedWidth=Width $panel
-    [void][DPDisplayTest]::Send($grip,0x203,[IntPtr]1,[IntPtr]::Zero)
+    [void][ODDisplayTest]::Send($grip,0x203,[IntPtr]1,[IntPtr]::Zero)
     Wait-For {(Height $panel) -gt 500} 'second double-click fits height'
     if ((Width $panel) -ne $fittedWidth) {throw 'Repeated fit changed the already fitted width'}
     Capture $panel 'fit-content.png'
     Zoom $list 100
-    Wait-For {([DPDisplayTest]::Send($list,0x1033,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()-band 0xFFFF) -eq 200} '200 percent icon zoom'
+    Wait-For {([ODDisplayTest]::Send($list,0x1033,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()-band 0xFFFF) -eq 200} '200 percent icon zoom'
     Start-Sleep -Milliseconds 300
     Capture $panel 'icons-200.png'
-    [void][DPDisplayTest]::PostMessage($list,0x201,[IntPtr]1,[IntPtr]((174 -shl 16)-bor 100))
-    [void][DPDisplayTest]::PostMessage($list,0x202,[IntPtr]::Zero,[IntPtr]((174 -shl 16)-bor 100))
-    Wait-For {[DPDisplayTest]::Send($list,0x100C,[IntPtr](-1),[IntPtr]2).ToInt32() -eq 0} 'second text line selects its item'
+    [void][ODDisplayTest]::PostMessage($list,0x201,[IntPtr]1,[IntPtr]((174 -shl 16)-bor 100))
+    [void][ODDisplayTest]::PostMessage($list,0x202,[IntPtr]::Zero,[IntPtr]((174 -shl 16)-bor 100))
+    Wait-For {[ODDisplayTest]::Send($list,0x100C,[IntPtr](-1),[IntPtr]2).ToInt32() -eq 0} 'second text line selects its item'
     $before=(Scroll $list).Pos
-    [void][DPDisplayTest]::Send($list,0x20A,[IntPtr](0xFF880000L),[IntPtr]::Zero)
+    [void][ODDisplayTest]::Send($list,0x20A,[IntPtr](0xFF880000L),[IntPtr]::Zero)
     Wait-For {(Scroll $list).Pos -gt $before} 'ordinary mouse wheel scrolls'
-    [void][DPDisplayTest]::SetWindowPos($panel,[IntPtr](-1),0,0,0,0,0x43);[void][DPDisplayTest]::SetForegroundWindow($panel)
-    $bar=New-Object DPDisplayTest+Bar;$bar.Size=[Runtime.InteropServices.Marshal]::SizeOf($bar)
-    [void][DPDisplayTest]::GetScrollBarInfo($list,-5,[ref]$bar)
+    [void][ODDisplayTest]::SetWindowPos($panel,[IntPtr](-1),0,0,0,0,0x43);[void][ODDisplayTest]::SetForegroundWindow($panel)
+    $bar=New-Object ODDisplayTest+Bar;$bar.Size=[Runtime.InteropServices.Marshal]::SizeOf($bar)
+    [void][ODDisplayTest]::GetScrollBarInfo($list,-5,[ref]$bar)
     $x=[int](($bar.Area.Left+$bar.Area.Right)/2);$y=$bar.Area.Top+[int](($bar.ThumbTop+$bar.ThumbBottom)/2)
-    [void][DPDisplayTest]::SetCursorPos($x,$y);[void][DPDisplayTest]::Send($list,0xA1,[IntPtr]7,[IntPtr](($y -shl 16)-bor $x))
+    [void][ODDisplayTest]::SetCursorPos($x,$y);[void][ODDisplayTest]::Send($list,0xA1,[IntPtr]7,[IntPtr](($y -shl 16)-bor $x))
     $before=(Scroll $list).Pos
-    [void][DPDisplayTest]::SetCursorPos($x,$bar.Area.Bottom-20);[void][DPDisplayTest]::Send($list,0x200,[IntPtr]1,[IntPtr]::Zero)
-    [void][DPDisplayTest]::Send($list,0x202,[IntPtr]::Zero,[IntPtr]::Zero)
+    [void][ODDisplayTest]::SetCursorPos($x,$bar.Area.Bottom-20);[void][ODDisplayTest]::Send($list,0x200,[IntPtr]1,[IntPtr]::Zero)
+    [void][ODDisplayTest]::Send($list,0x202,[IntPtr]::Zero,[IntPtr]::Zero)
     Wait-For {(Scroll $list).Pos -gt $before} 'scrollbar thumb drag'
     Capture $panel 'scrollbar.png'
     Zoom $list -100
-    Wait-For {([DPDisplayTest]::Send($list,0x1033,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()-band 0xFFFF) -eq 70} '70 percent zoom lower limit'
+    Wait-For {([ODDisplayTest]::Send($list,0x1033,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()-band 0xFFFF) -eq 70} '70 percent zoom lower limit'
     Zoom $list 100
-    $detailsList=[DPDisplayTest]::GetDlgItem($windows['Display details'],100)
-    $baseWidth=[DPDisplayTest]::Send($detailsList,0x101D,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+    $detailsList=[ODDisplayTest]::GetDlgItem($windows['Display details'],100)
+    $baseWidth=[ODDisplayTest]::Send($detailsList,0x101D,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
     Zoom $detailsList 20
-    Wait-For {[DPDisplayTest]::Send($detailsList,0x101D,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 2*$baseWidth} 'details zoom scales column layout'
-    $photosList=[DPDisplayTest]::GetDlgItem($windows['Display photos'],100);Zoom $photosList 20
-    Wait-For {([DPDisplayTest]::Send($photosList,0x1033,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()-band 0xFFFF) -eq 432} 'photo zoom'
+    Wait-For {[ODDisplayTest]::Send($detailsList,0x101D,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 2*$baseWidth} 'details zoom scales column layout'
+    $photosList=[ODDisplayTest]::GetDlgItem($windows['Display photos'],100);Zoom $photosList 20
+    Wait-For {([ODDisplayTest]::Send($photosList,0x1033,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64()-band 0xFFFF) -eq 432} 'photo zoom'
     Start-Sleep -Milliseconds 400
     Capture $windows['Display details'] 'details-200.png';Capture $windows['Display photos'] 'photos-200.png'
-    [void][DPDisplayTest]::Send($windows['DesktopPlus'],0x113,[IntPtr]1,[IntPtr]::Zero)
+    [void][ODDisplayTest]::Send($windows['Open Desktop'],0x113,[IntPtr]1,[IntPtr]::Zero)
     Wait-For {(Get-Content $settings -Raw | ConvertFrom-Json).Windows[0].Zoom -eq 2.0} 'persisted panel zoom'
-    [void][DPDisplayTest]::PostMessage($windows['DesktopPlus'],0x113,[IntPtr]3,[IntPtr]::Zero)
+    [void][ODDisplayTest]::PostMessage($windows['Open Desktop'],0x113,[IntPtr]3,[IntPtr]::Zero)
     if (-not $process.WaitForExit(10000)) {throw 'Smoke shutdown timed out'}
     $result=Get-Content $report -Raw | ConvertFrom-Json
     if ($result.errors.Count -or $result.text_renderer -ne 'DirectWrite') {throw 'Native rendering error'}
@@ -199,7 +199,7 @@ try {
     if (($result.panels | Where-Object title -eq 'Display icons').image_pixels -ne 96 -or ($result.panels | Where-Object title -eq 'Display photos').image_pixels -ne 384) {throw 'Images did not request the physical zoom resolution'}
     Write-Host "Native display passed: $report"
 } finally {
-    [void][DPDisplayTest]::SetCursorPos($cursor.X,$cursor.Y)
+    [void][ODDisplayTest]::SetCursorPos($cursor.X,$cursor.Y)
     if (-not $process.HasExited) {Stop-Process -Id $process.Id -Force}
     $process.Dispose()
 }

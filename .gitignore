@@ -1,40 +1,96 @@
-# Rust build output and generated release/test artifacts.
-/target/
-/artifacts/
-Cargo.lock.tmp
-*.pdb
-*.ilk
-*.log
-*.tmp
+# Public source tree. Unknown files stay local, including loose user exports.
+# Re-open directories so nested Rust modules and test fixtures can be selected.
+*
+!*/
+!/.gitignore
+!/.gitattributes
+!/.cargo/config.toml
+!/.github/dependabot.yml
+!/.github/pull_request_template.md
+!/.github/ISSUE_TEMPLATE/*.yml
+!/.github/workflows/*.yml
+!/.github/workflows/*.yaml
+!/AGENTS.md
+!/CHANGELOG.md
+!/CODE_OF_CONDUCT.md
+!/CODE_SIGNING_POLICY.md
+!/CONTRIBUTING.md
+!/DEPLOYMENT.md
+!/LICENSE
+!/README.md
+!/SECURITY.md
+!/Cargo.toml
+!/Cargo.lock
+!/native/*/Cargo.toml
+!/native/*/build.rs
+!/native/*/src/**/*.rs
+!/native/*/tests/**/*.rs
+!/native/*/benches/**/*.rs
+!/native/*/examples/**/*.rs
+!/native/open-desktop-app/app.rc
+!/native/open-desktop-app/app.manifest
+!/native/open-desktop-app/assets/languages.json
+!/Resources/icon.png
+!/Resources/open_desktop_icon.ico
+!/installer/OpenDesktop.iss
+!/scripts/*.ps1
 
-# Editor and local automation state.
-/.vs/
-/.vscode/
-/.idea/
-/.claude/
-/.codex/
-/.codex-remote-attachments/
-/.cursor/
-*.code-workspace
-*.user
-
-# Build/runtime caches left by pre-2.0 checkouts.
+# Do not descend into local workspaces, build trees or old WPF checkouts.
+target/
+artifacts/
 /bin/
 /obj/
-/DesktopPlus.Tests/bin/
-/DesktopPlus.Tests/obj/
-/.dotnet/
-/.dotnet-cli/
-/TestResults/
+/debug/
+/release/
+/dist/
+/build/
+/out/
+TestResults/
+DesktopPlus.Tests/
+.dotnet/
+.dotnet-cli/
+.vs/
+.vscode/
+.idea/
+.claude/
+.codex/
+.codex-remote-attachments/
+.cursor/
+node_modules/
+__pycache__/
+.cache/
+.cache-*/
+.venv/
 
-# Signing credentials and operating-system files.
+# Private inputs, signing state and runtime files override source exceptions.
+.env
+.env.*
+*.local.*
+*.private.*
+secrets/
+credentials/
+private/
+Backups/
+MigrationBackups/
+AutoSortStorage/
+SearchIndex/
+Updates/
 *.pfx
 *.p12
 *.key
+*.pem
 *.snk
+*.log
+*.tmp
+*.dmp
+*.pdb
+*.ilk
+*.lnk
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.flp
 Thumbs.db
 .DS_Store
-*.lnk
-__pycache__/
-
-# Cargo.lock is intentionally committed for reproducible application builds.

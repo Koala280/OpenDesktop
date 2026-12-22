@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$Executable
 )
 
-# Replace this user's installed DesktopPlus, preserving the native configuration
+# Replace the original WPF installation with Open Desktop, preserving the native configuration
 # and user files. Build and code-test the release before invoking this script.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -12,7 +12,8 @@ $Executable = (Resolve-Path -LiteralPath $Executable).Path
 & (Join-Path $PSScriptRoot 'verify-native-binary.ps1') -Executable $Executable
 $expectedHash = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash
 $installDir = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Programs\DesktopPlus'))
-$installedExe = Join-Path $installDir 'DesktopPlus.exe'
+$legacyExe = Join-Path $installDir 'DesktopPlus.exe'
+$installedExe = Join-Path $installDir 'OpenDesktop.exe'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{9797F778-02C2-472B-AED5-9480B6DC93AE}_is1'
 $nativeSettings = Join-Path $env:APPDATA 'DesktopPlus\Native\settings.json'
 $legacySettings = Join-Path $env:APPDATA 'DesktopPlus_Settings.json'
@@ -34,22 +35,27 @@ function Assert-PlainPath([string]$Path) {
 foreach ($path in @($installDir, $nativeSettings, $legacySettings, $dataRoot)) {
     Assert-PlainPath $path
 }
-if (Test-Path -LiteralPath $uninstallKey) {
-    $registration = Get-ItemProperty -LiteralPath $uninstallKey
-    if ([IO.Path]::GetFullPath($registration.InstallLocation).TrimEnd('\') -ne $installDir) {
-        throw "Unexpected DesktopPlus installation: $($registration.InstallLocation)"
-    }
-    if ($registration.UninstallString -ne ('"' + (Join-Path $installDir 'unins000.exe') + '"')) {
-        throw 'Unexpected uninstaller command; no installation changes were made.'
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $installDir 'unins000.exe'))) {
-        throw 'The registered uninstaller is missing.'
-    }
+if (!(Test-Path -LiteralPath $uninstallKey) -or !(Test-Path -LiteralPath $legacyExe) -or
+    (Test-Path -LiteralPath $installedExe)) {
+    throw 'This migration requires the registered WPF installation. Use Open Desktop Setup for native upgrades.'
+}
+$registration = Get-ItemProperty -LiteralPath $uninstallKey
+if ($registration.DisplayVersion -notmatch '^1\.' -or (Get-Item -LiteralPath $legacyExe).VersionInfo.ProductMajorPart -ne 1) {
+    throw 'Only the original 1.x WPF installation can be migrated. Use Open Desktop Setup for native upgrades.'
+}
+if ([IO.Path]::GetFullPath($registration.InstallLocation).TrimEnd('\') -ne $installDir) {
+    throw "Unexpected legacy installation: $($registration.InstallLocation)"
+}
+if ($registration.UninstallString -ne ('"' + (Join-Path $installDir 'unins000.exe') + '"')) {
+    throw 'Unexpected uninstaller command; no installation changes were made.'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $installDir 'unins000.exe'))) {
+    throw 'The registered uninstaller is missing.'
 }
 $tasks = @(Get-ScheduledTask | Where-Object { $_.TaskName -eq 'DesktopPlus Startup' })
 foreach ($task in $tasks) {
     foreach ($action in $task.Actions) {
-        if ($action.Execute.Trim('"') -ne $installedExe) {
+        if ($action.Execute.Trim('"') -ne $legacyExe) {
             throw "Unexpected startup task target: $($action.Execute)"
         }
     }
@@ -57,7 +63,7 @@ foreach ($task in $tasks) {
 $settingsSource = if (Test-Path -LiteralPath $nativeSettings) { $nativeSettings } elseif (Test-Path -LiteralPath $legacySettings) { $legacySettings } else { $null }
 if ($settingsSource) {
     $settings = Get-Content -LiteralPath $settingsSource -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($settings -is [Array] -or $null -eq $settings) { throw 'Expected a DesktopPlus settings object.' }
+    if ($settings -is [Array] -or $null -eq $settings) { throw 'Expected a settings object.' }
 } else {
     $settings = [pscustomobject]@{}
 }
@@ -105,7 +111,7 @@ foreach ($task in $tasks) {
 # Closing to the tray does not exit the WPF application. Its persisted settings
 # were backed up above; stop only the executable in the validated installation.
 Get-CimInstance Win32_Process -Filter "Name = 'DesktopPlus.exe'" |
-    Where-Object { $_.ExecutablePath -eq $installedExe } |
+    Where-Object { $_.ExecutablePath -eq $legacyExe } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 foreach ($task in $tasks) {
     Unregister-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Confirm:$false
@@ -116,7 +122,7 @@ if (Test-Path -LiteralPath $uninstallKey) {
         '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/LOG="' + (Join-Path $backupDir 'uninstall.log') + '"')
     ) -WindowStyle Hidden -Wait -PassThru
     if ($uninstaller.ExitCode -ne 0) { throw "Uninstall failed ($($uninstaller.ExitCode)); backup: $backupDir" }
-    if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $installedExe)) {
+    if ((Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $legacyExe)) {
         throw "The previous installation was not fully removed; backup: $backupDir"
     }
 }
@@ -154,9 +160,9 @@ $app = Start-Process -FilePath $installedExe -ArgumentList '--startup' -WorkingD
 Start-Sleep -Seconds 5
 $app.Refresh()
 if ($app.HasExited) { throw "Native startup failed ($($app.ExitCode)); backup: $backupDir" }
-$badModules = @($app.Modules | Where-Object { $_.ModuleName -match '^(coreclr|clr|hostfxr|desktopplus_core|PresentationNative.*|wpfgfx.*)\.dll$' })
+$badModules = @($app.Modules | Where-Object { $_.ModuleName -match '^(coreclr|clr|hostfxr|desktopplus_core|open_desktop_core|PresentationNative.*|wpfgfx.*)\.dll$' })
 if ($badModules.Count -ne 0) { throw 'Unexpected legacy runtime loaded by the installed application.' }
-$startupTask = Get-ScheduledTask -TaskName 'DesktopPlus Startup' -TaskPath '\'
+$startupTask = Get-ScheduledTask -TaskName 'Open Desktop Startup' -TaskPath '\'
 if (-not $startupTask.Settings.Enabled -or $startupTask.Actions.Execute -ne $installedExe -or
     $startupTask.Actions.Arguments -ne '--startup' -or $startupTask.Triggers.Delay -notin @($null, '', 'PT0S') -or
     $startupTask.Principal.LogonType -ne 'Interactive') {

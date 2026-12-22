@@ -88,27 +88,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "desktopplus"
-version = "2.3.0"
-dependencies = [
- "desktopplus-core",
- "embed-resource",
- "notify",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "windows",
- "windows-core",
- "windows-sys",
- "zip",
-]
-
-[[package]]
-name = "desktopplus-core"
-version = "2.3.0"
-
-[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -301,6 +280,27 @@ dependencies = [
  "libc",
  "objc2-core-foundation",
 ]
+
+[[package]]
+name = "open-desktop"
+version = "2.3.1"
+dependencies = [
+ "embed-resource",
+ "notify",
+ "open-desktop-core",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+ "windows-core",
+ "windows-sys",
+ "zip",
+]
+
+[[package]]
+name = "open-desktop-core"
+version = "2.3.1"
 
 [[package]]
 name = "proc-macro2"

@@ -1,6 +1,6 @@
 [workspace]
-members = ["native/desktopplus-core", "native/desktopplus-app"]
-default-members = ["native/desktopplus-app"]
+members = ["native/open-desktop-core", "native/open-desktop-app"]
+default-members = ["native/open-desktop-app"]
 resolver = "3"
 
 [profile.release]

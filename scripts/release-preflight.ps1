@@ -28,7 +28,7 @@ $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent $scriptRoot
 $projectPath = Join-Path $repoRoot "Cargo.toml"
 $releaseScript = Join-Path $repoRoot "scripts\build-release.ps1"
-$installerScript = Join-Path $repoRoot "installer\DesktopPlus.iss"
+$installerScript = Join-Path $repoRoot "installer\OpenDesktop.iss"
 $releaseWorkflow = Join-Path $repoRoot ".github\workflows\release.yml"
 $ciWorkflow = Join-Path $repoRoot ".github\workflows\ci.yml"
 $changelogPath = Join-Path $repoRoot "CHANGELOG.md"
@@ -68,6 +68,7 @@ try
         throw "CHANGELOG.md must contain an [Unreleased] section."
     }
 
+    & (Join-Path $scriptRoot "verify-source-tree.ps1")
     cargo fmt --all --check
     if ($LASTEXITCODE -ne 0) { throw "Rust formatting failed." }
     cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -75,10 +76,7 @@ try
     cargo test --locked --workspace
     if ($LASTEXITCODE -ne 0) { throw "Rust tests failed." }
     $targetTriple = @{ "win-x64" = "x86_64-pc-windows-msvc"; "win-arm64" = "aarch64-pc-windows-msvc"; "win-x86" = "i686-pc-windows-msvc" }[$RuntimeIdentifier]
-    $buildArgs = @("build", "--locked", "-p", "desktopplus", "--target", $targetTriple)
-    if ($Configuration -eq "Release") { $buildArgs += "--release" }
-    cargo @buildArgs
-    if ($LASTEXITCODE -ne 0) { throw "Rust build failed." }
+    & (Join-Path $scriptRoot "build-native.ps1") -Configuration $Configuration -TargetTriple $targetTriple
 
     $isccPath = $null
     $candidates = @()

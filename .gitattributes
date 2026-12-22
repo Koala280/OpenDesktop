@@ -1,4 +1,9 @@
 * text=auto
+.gitignore text eol=lf
+.gitattributes text eol=lf
+*.manifest text eol=crlf
+*.rc text eol=crlf
+*.yaml text eol=lf
 *.rs text eol=lf
 *.toml text eol=lf
 Cargo.lock text eol=lf
@@ -9,3 +14,6 @@ Cargo.lock text eol=lf
 *.iss text eol=crlf
 *.ico binary
 *.png binary
+
+# Keep local assistant guidance out of source downloads.
+/AGENTS.md export-ignore

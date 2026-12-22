@@ -1,4 +1,4 @@
-# DesktopPlus working instructions
+# Open Desktop working instructions
 
 ## Testing scope
 
@@ -10,5 +10,5 @@
 
 ## Delivering application changes
 
-- After building an updated application, start it directly for the user without asking again. If DesktopPlus is already running, exit it gracefully so settings are saved, replace the executable, and launch the updated build.
+- After building an updated application, start it directly for the user without asking again. If Open Desktop is already running, exit it gracefully so settings are saved, replace the executable, and launch the updated build.
 - Starting the updated application is a delivery step, not a request to run a full GUI test suite. Documentation-only and instruction-only changes still do not require an application launch.

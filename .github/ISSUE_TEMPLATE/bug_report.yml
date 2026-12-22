@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem in DesktopPlus
+description: Report a reproducible problem in Open Desktop
 title: "[Bug]: "
 labels: ["bug"]
 body:

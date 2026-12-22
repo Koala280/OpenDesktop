@@ -1,0 +1,12 @@
+[package]
+name = "open-desktop-core"
+description = "Search and directory traversal for Open Desktop. Entirely AI-generated. 100% AI Slop. 100% Open Source."
+repository = "https://github.com/Koala280/OpenDesktop"
+version = "2.3.1"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "MIT"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
