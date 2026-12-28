@@ -4,6 +4,16 @@ use super::*;
 pub(super) fn start_folded(settings: &mut Settings) {
     for panel in &mut settings.windows {
         if !panel.is_collapsed && panel_options::Options::read(panel).hover {
+            panel.top = arrange::folded_top(panel);
+        }
+    }
+    fold_hover_panels(settings);
+    settings.remember_places();
+}
+
+fn fold_hover_panels(settings: &mut Settings) {
+    for panel in &mut settings.windows {
+        if !panel.is_collapsed && panel_options::Options::read(panel).hover {
             panel.is_collapsed = true;
             panel.height = f64::from(PANEL_HEADER_HEIGHT);
         }
@@ -84,17 +94,24 @@ impl App {
     /// not where opening near the bottom has moved them.
     pub(super) fn fold_for_next_start(&mut self) {
         self.bring_back_pushed();
+        self.settings = self.restart_settings();
+    }
+    /// Autosaves can become the next startup state after an interrupted exit.
+    /// Keep the live expanded bounds for dragging and layout calculations.
+    pub(super) fn restart_settings(&self) -> Settings {
+        let mut settings = self.settings.clone();
         for hwnd in self.kept_open() {
             let index = self.panel_index(hwnd).unwrap();
-            let panel = &mut self.settings.windows[index];
+            let panel = &mut settings.windows[index];
             if let Some((folded, opened)) = self.windows[&hwnd].folded_place {
                 if (panel.left, panel.top) == (opened.left as f64, opened.top as f64) {
                     panel.top = folded.top as f64;
                 }
             }
         }
-        start_folded(&mut self.settings);
-        self.settings.remember_places();
+        fold_hover_panels(&mut settings);
+        settings.remember_places();
+        settings
     }
     /// Whether the user has just put the panel somewhere else. A click on the title
     /// or a new size also ends such an operation, but moves nothing.

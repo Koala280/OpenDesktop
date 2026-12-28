@@ -71,6 +71,16 @@ impl Tab {
             ..Self::default()
         }
     }
+    /// Only combine the two sources at the sort destination, never in subfolders.
+    pub fn shared_sort_folder(&self) -> Option<&Path> {
+        if self.pinned() || self.folder_path != self.extra.get("SortPrimaryFolder")?.as_str()? {
+            return None;
+        }
+        let path = Path::new(self.extra.get("SortPublicFolder")?.as_str()?);
+        (path.is_absolute() && !crate::desktop_items::same(path, Path::new(&self.folder_path)))
+            .then_some(path)
+    }
+
     pub fn pinned(&self) -> bool {
         self.panel_type.eq_ignore_ascii_case("List")
     }

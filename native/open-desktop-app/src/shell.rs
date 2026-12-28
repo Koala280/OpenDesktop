@@ -38,6 +38,21 @@ pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
         None
     }
 }
+pub fn desktops() -> Vec<PathBuf> {
+    let own = desktop();
+    let mut roots = vec![own];
+    if let Some(shared) = known_folder(&FOLDERID_PublicDesktop) {
+        if !crate::desktop_items::same(&roots[0], &shared) {
+            roots.push(shared);
+        }
+    }
+    roots
+}
+
+pub fn shared_storage() -> Option<PathBuf> {
+    known_folder(&FOLDERID_PublicDocuments).map(|p| p.join("Open Desktop"))
+}
+
 pub fn desktop() -> PathBuf {
     known_folder(&FOLDERID_Desktop).unwrap_or_else(|| {
         std::env::var_os("USERPROFILE")
@@ -76,21 +91,54 @@ pub fn reveal(owner: HWND, path: &Path) -> Result<(), String> {
         Ok(())
     }
 }
-pub fn properties(owner: HWND, path: &Path) -> Result<(), String> {
-    let path = wide(path);
+#[derive(Debug, PartialEq)]
+pub enum PropertiesTarget {
+    Item(PathBuf),
+    RecycleBin,
+}
+
+fn recycle_bin_id() -> Result<*mut Common::ITEMIDLIST, String> {
+    let mut id = null_mut();
+    let hr = unsafe { SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, 0, null_mut(), &mut id) };
+    if hr < 0 || id.is_null() {
+        return Err(format!("Cannot locate Recycle Bin ({hr:#x})."));
+    }
+    Ok(id)
+}
+
+#[test]
+fn properties_resolve_virtual_recycle_bin() {
+    let id = recycle_bin_id().unwrap();
+    unsafe { CoTaskMemFree(id.cast()) };
+}
+
+pub fn properties(owner: HWND, target: PropertiesTarget) -> Result<(), String> {
     let verb = wide("properties");
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of_val(&info) as u32;
     info.fMask = SEE_MASK_INVOKEIDLIST;
     info.hwnd = owner;
     info.lpVerb = verb.as_ptr();
-    info.lpFile = path.as_ptr();
+    let path;
+    match target {
+        PropertiesTarget::Item(item) => {
+            path = wide(item);
+            info.lpFile = path.as_ptr();
+        }
+        PropertiesTarget::RecycleBin => {
+            info.lpIDList = recycle_bin_id()?.cast();
+        }
+    }
     info.nShow = SW_SHOWNORMAL;
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+    let result = if unsafe { ShellExecuteExW(&mut info) } == 0 {
         Err(error_text())
     } else {
         Ok(())
+    };
+    if !info.lpIDList.is_null() {
+        unsafe { CoTaskMemFree(info.lpIDList) };
     }
+    result
 }
 
 pub fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, String> {

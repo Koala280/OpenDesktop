@@ -2,6 +2,7 @@ use super::*;
 mod arrange;
 mod assistant_flows;
 mod behavior;
+mod context_menu;
 mod displays;
 mod files;
 mod first_panel;
@@ -274,7 +275,6 @@ pub fn run(
             return Ok(());
         }
         settings.normalize();
-        behavior::start_folded(&mut settings);
         crate::locale::configure(&settings.language, &store.data.join("Languages"));
         settings.name_sort_targets(&[]);
         PALETTE.with(|palette| *palette.borrow_mut() = Palette::new(&settings.appearance));
@@ -405,6 +405,7 @@ pub fn run(
         };
         app.return_forgotten_items();
         app.use_displays();
+        behavior::start_folded(&mut app.settings);
         for folder in app.settings.continue_storage() {
             // An unreachable drive must not prevent the start.
             let _ = std::fs::create_dir_all(folder);
@@ -417,6 +418,7 @@ pub fn run(
             app.open_introduction()?;
         }
         app.configure();
+        app.schedule_existing_desktop();
         app.register_hotkeys();
         drag_drop::open_panels_while_dragging(main);
         app.configure_updates();
@@ -944,12 +946,18 @@ impl App {
                 {
                     folders.push(PathBuf::from(&tab.folder_path));
                 }
+                if let Some(shared) = tab.shared_sort_folder() {
+                    if seen.insert(shared.to_string_lossy().to_lowercase()) {
+                        folders.push(shared.to_owned());
+                    }
+                }
             }
         }
         if self.settings.desktop_auto_sort.auto_sort_enabled && self.smoke.is_none() {
-            let desktop = shell::desktop();
-            if seen.insert(desktop.to_string_lossy().to_lowercase()) {
-                folders.push(desktop);
+            for desktop in shell::desktops() {
+                if seen.insert(desktop.to_string_lossy().to_lowercase()) {
+                    folders.push(desktop);
+                }
             }
         }
         // Notices when an item is dragged out of a list.
@@ -1065,7 +1073,7 @@ impl App {
         unsafe {
             SetTimer(self.main, SAVE_TIMER, 500, None);
         }
-        saving::changed(&self.store, &self.settings);
+        saving::changed(&self.store, self.restart_settings());
         self.grid_due();
         self.watch_desktop();
         self.update_snapping();
@@ -1417,14 +1425,15 @@ impl App {
                 Output::Changed(paths) => {
                     self.forget_moved_items(&paths);
                     if self.settings.desktop_auto_sort.auto_sort_enabled && self.smoke.is_none() {
-                        let desktop = shell::desktop();
+                        let desktops = shell::desktops();
                         let now = Instant::now();
                         let mut found = false;
                         for (path, _) in &paths {
                             // Removed items include those that sorting has just moved.
-                            found |= path.starts_with(&desktop)
-                                && path.symlink_metadata().is_ok()
-                                && self.settling.note(&desktop, path, now);
+                            found |= path.symlink_metadata().is_ok()
+                                && desktops
+                                    .iter()
+                                    .any(|root| self.settling.note(root, path, now));
                         }
                         if found {
                             self.wait_for_settling();
@@ -1444,10 +1453,17 @@ impl App {
                                 } else if self.windows[hwnd].query.is_empty() {
                                     paths.iter().any(|(path, _)| {
                                         path.parent() == Some(Path::new(&tab.folder_path))
+                                            || tab
+                                                .shared_sort_folder()
+                                                .is_some_and(|root| path.parent() == Some(root))
                                     })
                                 } else {
                                     paths.iter().any(|(path, structural)| {
-                                        (*structural && path.starts_with(&tab.folder_path))
+                                        (*structural
+                                            && (path.starts_with(&tab.folder_path)
+                                                || tab
+                                                    .shared_sort_folder()
+                                                    .is_some_and(|root| path.starts_with(root))))
                                             || self.rows(*hwnd).iter().any(|row| row.path == *path)
                                     })
                                 }
@@ -1478,7 +1494,7 @@ impl App {
                 Output::Available(root) => {
                     if self.settings.desktop_auto_sort.auto_sort_enabled
                         && self.smoke.is_none()
-                        && root == shell::desktop()
+                        && shell::desktops().contains(&root)
                     {
                         // Any of the items can be new.
                         let now = Instant::now();
@@ -1500,6 +1516,7 @@ impl App {
                                         .any(|item| Path::new(item).starts_with(&root))
                                 } else {
                                     Path::new(&tab.folder_path) == root
+                                        || tab.shared_sort_folder() == Some(root.as_path())
                                 }
                             })
                         })
@@ -1564,6 +1581,17 @@ impl App {
                                 self.settings.windows.push(panel.clone());
                                 if let Err(error) = self.open_panel(&panel) {
                                     self.status(&error);
+                                }
+                            }
+                            for (name, path) in &report.shared {
+                                if let Some(primary) = report.targets.get(name) {
+                                    crate::sort::attach_shared(&mut self.settings, primary, path);
+                                }
+                            }
+                            if report.moved + report.duplicates > 0 || !report.shared.is_empty() {
+                                for hwnd in self.windows.keys().copied().collect::<Vec<_>>() {
+                                    self.tabs(hwnd);
+                                    self.refresh(hwnd);
                                 }
                             }
                             for panel in &mut self.settings.windows {
@@ -1911,7 +1939,8 @@ impl App {
                     self.refresh(hwnd);
                 }
             }
-            Event::Context(hwnd, point) => self.context(hwnd, point)?,
+            Event::Context(hwnd, point) => self.context(hwnd, point, false)?,
+            Event::HeaderContext(hwnd, point) => self.context(hwnd, point, true)?,
             Event::Hover(hwnd) => self.hover(hwnd),
             Event::Drop(hwnd, paths, copy, shift, folder) => {
                 self.drop_files(hwnd, paths, copy, shift, folder)?
@@ -1930,7 +1959,7 @@ impl App {
             Event::Timer(SAVE_TIMER) => {
                 self.capture_geometry();
                 // Otherwise the timer asks again until the earlier save is done.
-                if saving::start(self.main, &self.store, &self.settings) {
+                if saving::start(self.main, &self.store, self.restart_settings()) {
                     unsafe {
                         KillTimer(self.main, SAVE_TIMER);
                     }
@@ -2032,22 +2061,31 @@ impl App {
         }
         shell::open(hwnd as _, path)
     }
-    fn context(&mut self, hwnd: usize, point: POINT) -> Result<(), String> {
-        if unsafe { GetKeyState(VK_SHIFT as i32) } < 0
-            || self.panel_index(hwnd).is_some_and(|index| {
-                self.settings.windows[index]
-                    .active()
-                    .panel_type
-                    .eq_ignore_ascii_case("RecycleBin")
-            })
-        {
-            if let Some(path) = self.selected_paths(hwnd).first() {
+    fn context(&mut self, hwnd: usize, point: POINT, header: bool) -> Result<(), String> {
+        let selected = if header || hwnd == self.main as usize {
+            None
+        } else {
+            self.selected_paths(hwnd).into_iter().next()
+        };
+        if let Some(path) = selected.as_ref() {
+            if unsafe { GetKeyState(VK_SHIFT as i32) } < 0
+                || self.panel_index(hwnd).is_some_and(|index| {
+                    self.settings.windows[index]
+                        .active()
+                        .panel_type
+                        .eq_ignore_ascii_case("RecycleBin")
+                })
+            {
                 shell::context_menu(hwnd as _, path, point)?;
                 self.refresh(hwnd);
                 return Ok(());
             }
         }
-        let mut items = if hwnd == self.main as usize {
+        let item = selected.is_some();
+        let target = self.panel_index(hwnd).and_then(|index| {
+            files::properties_target(self.settings.windows[index].active(), selected)
+        });
+        let items = if hwnd == self.main as usize {
             vec![
                 (SHOW_PANEL, "Show selected"),
                 (HIDE_PANEL, "Hide selected"),
@@ -2060,48 +2098,16 @@ impl App {
                 (NEW_LIST, "New pinned list"),
                 (NEW_RECYCLE, "New Recycle Bin panel"),
             ]
+        } else if let Some(index) = self.panel_index(hwnd) {
+            context_menu::items(
+                &self.settings.windows[index],
+                self.settings.windows.len() > 1,
+                item,
+                item && !self.selected_kept_items(hwnd).is_empty(),
+            )
         } else {
-            vec![
-                (OPEN, "Open"),
-                (REVEAL, "Show in Explorer"),
-                (COPY, "Copy\tCtrl+C"),
-                (CUT, "Cut\tCtrl+X"),
-                (PASTE, "Paste\tCtrl+V"),
-                (RENAME, "Rename\tF2"),
-                (DELETE, "Delete\tDel"),
-                (PROPERTIES, "Properties"),
-                (0, ""),
-                (UP, "Parent folder"),
-                (HOME, "Home folder"),
-                (NEW_DIRECTORY, "New folder"),
-                (REFRESH, "Refresh\tF5"),
-                (ADD_TAB, "Add tab"),
-                (RENAME_TAB, "Rename tab"),
-                (HIDE_TAB, "Hide tab"),
-                (MANAGE_TABS, "Manage tabs"),
-                (CLOSE_TAB, "Close tab"),
-                (DETACH_TAB, "Detach tab"),
-                (MERGE_TAB, "Merge into another panel"),
-                (TAB_LEFT, "Move tab left"),
-                (TAB_RIGHT, "Move tab right"),
-                (PANEL_SETTINGS, "Panel settings"),
-                (VIEW, "View"),
-                (COLUMNS, "Details columns…"),
-                (WINDOWS_MENU, "Windows context menu…"),
-            ]
+            return Ok(());
         };
-        if hwnd != self.main as usize {
-            if let Some(index) = self.panel_index(hwnd) {
-                let kind = &self.settings.windows[index].active().panel_type;
-                if matches!(kind.as_str(), "Folder" | "List" | "RecycleBin") {
-                    items.extend([(0, ""), (EMPTY_PANEL, empty_panel::caption(kind))]);
-                }
-                if !self.selected_kept_items(hwnd).is_empty() {
-                    let after = items.iter().position(|(id, _)| *id == DELETE).unwrap();
-                    items.insert(after + 1, (PUT_BACK, "Put back on the desktop"));
-                }
-            }
-        }
         if let Some(command) = popup(
             hwnd as _,
             Some(point),
@@ -2110,7 +2116,17 @@ impl App {
                 .map(|(id, label)| (id, label.into()))
                 .collect::<Vec<_>>(),
         ) {
-            self.command(hwnd, command)?;
+            if command == REVEAL && !item {
+                if let Some(shell::PropertiesTarget::Item(path)) = target {
+                    shell::open(hwnd as _, &path)?;
+                }
+            } else if command == PROPERTIES {
+                if let Some(target) = target {
+                    shell::properties(hwnd as _, target)?;
+                }
+            } else {
+                self.command(hwnd, command)?;
+            }
         }
         Ok(())
     }
@@ -2312,7 +2328,15 @@ impl App {
                 self.open_introduction()?;
                 introduction::focus(introduction::page(self.main));
             }
-            GENERAL | THEMES | SHORTCUTS | HELP | ARRANGE => self.open_preference(command)?,
+            GENERAL | THEMES | SHORTCUTS | HELP | ARRANGE => {
+                self.open_preference(command)?;
+                if hwnd != self.main as usize {
+                    unsafe {
+                        ShowWindow(self.main, SW_RESTORE);
+                        SetForegroundWindow(self.main);
+                    }
+                }
+            }
             ARRANGE_NOW => {
                 let left_out = self.arrange_panels()?;
                 self.status(&arrange::arranged(left_out));
@@ -2384,13 +2408,9 @@ impl App {
                     self.drop_files(hwnd, paths, !cut, cut, None)?;
                 }
             }
-            REVEAL | PROPERTIES => {
+            REVEAL => {
                 if let Some(path) = self.selected_paths(hwnd).first() {
-                    if command == REVEAL {
-                        shell::reveal(hwnd as _, path)?;
-                    } else {
-                        shell::properties(hwnd as _, path)?;
-                    }
+                    shell::reveal(hwnd as _, path)?;
                 }
             }
             DELETE => {
@@ -2491,15 +2511,20 @@ impl App {
             }
             RENAME_TAB => {
                 if let Some(index) = self.panel_index(hwnd) {
-                    if let Some(values) = dialog::edit(
-                        hwnd as _,
-                        "Rename tab",
-                        vec![Field::Text(
-                            "Tab name".into(),
-                            self.settings.windows[index].active().tab_name.clone(),
-                        )],
-                    ) {
-                        self.settings.windows[index].active_mut().tab_name = values[0].clone();
+                    let panel = &mut self.settings.windows[index];
+                    let single = panel.tabs.as_ref().unwrap().len() == 1;
+                    let (title, label, name) = if single {
+                        ("Rename panel", "Panel name", panel.panel_title.clone())
+                    } else {
+                        ("Rename tab", "Tab name", panel.active().tab_name.clone())
+                    };
+                    if let Some(values) =
+                        dialog::edit(hwnd as _, title, vec![Field::Text(label.into(), name)])
+                    {
+                        if single {
+                            panel.panel_title.clone_from(&values[0]);
+                        }
+                        panel.active_mut().tab_name.clone_from(&values[0]);
                         self.tabs(hwnd);
                         self.changed();
                     }
@@ -3176,6 +3201,18 @@ impl App {
         }
         Ok(())
     }
+    fn schedule_existing_desktop(&mut self) {
+        if self.settings.desktop_auto_sort.auto_sort_enabled && self.smoke.is_none() {
+            unsafe {
+                SetTimer(
+                    self.main,
+                    SORT_TIMER,
+                    crate::settle::QUIET.as_millis() as u32 + 2000,
+                    None,
+                );
+            }
+        }
+    }
     fn wait_for_settling(&self) {
         if let Some(wait) = self.settling.next(Instant::now()) {
             unsafe {
@@ -3201,7 +3238,7 @@ impl App {
             .sender
             .send(Job::Sort {
                 settings: Box::new(self.settings.clone()),
-                roots: vec![shell::desktop()],
+                roots: shell::desktops(),
                 backups: self.store.data.join("Backups"),
                 waiting,
             })

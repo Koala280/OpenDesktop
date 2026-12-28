@@ -51,9 +51,49 @@ pub(super) fn available(tab: &Tab, command: u16, cut: bool) -> bool {
     }
 }
 
+pub(super) fn properties_target(
+    tab: &Tab,
+    selected: Option<PathBuf>,
+) -> Option<shell::PropertiesTarget> {
+    use shell::PropertiesTarget::*;
+    if let Some(path) = selected {
+        Some(Item(path))
+    } else if tab.panel_type.eq_ignore_ascii_case("RecycleBin") {
+        Some(RecycleBin)
+    } else if tab.panel_type.eq_ignore_ascii_case("Folder") && !tab.folder_path.trim().is_empty() {
+        Some(Item(tab.folder_path.clone().into()))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_follow_the_active_source_or_clicked_file() {
+        use shell::PropertiesTarget::*;
+        let mut tab = Tab {
+            folder_path: r"C:\current".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            properties_target(&tab, None),
+            Some(Item(tab.folder_path.clone().into()))
+        );
+        tab.panel_type = "RecycleBin".into();
+        assert_eq!(properties_target(&tab, None), Some(RecycleBin));
+        tab.panel_type = "List".into();
+        assert_eq!(properties_target(&tab, None), None);
+        let file = PathBuf::from("file.txt");
+        assert_eq!(
+            properties_target(&tab, Some(file.clone())),
+            Some(Item(file))
+        );
+        assert_eq!(properties_target(&Tab::default(), None), None);
+    }
+
     #[test]
     fn only_the_case_of_a_name_can_be_changed() {
         let folder = std::env::temp_dir().join(crate::model::new_id());

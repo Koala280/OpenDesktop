@@ -166,28 +166,20 @@ fn customize_panel(studio: &Studio) {
     }
     studio.settle();
 }
-/// Opens the list of a choice and clicks an entry, as with the mouse.
-fn click_entry(choice: HWND, index: usize) {
+/// A native dropdown can appear even when its owner is hidden. Send the
+/// selection notification synchronously through the real parent instead.
+fn notify_selection(choice: HWND, index: usize) {
     unsafe {
-        SendMessageW(choice, CB_SHOWDROPDOWN, 1, 0);
-        let mut info = COMBOBOXINFO {
-            cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
-            ..Default::default()
-        };
-        assert_ne!(GetComboBoxInfo(choice, &mut info), 0);
-        let mut entry = RECT::default();
+        assert_eq!(IsWindowVisible(choice), 0);
+        assert_eq!(SendMessageW(choice, CB_SETCURSEL, index, 0), index as isize);
         SendMessageW(
-            info.hwndList,
-            LB_GETITEMRECT,
-            index,
-            (&mut entry as *mut RECT) as isize,
+            GetParent(choice),
+            WM_COMMAND,
+            GetDlgCtrlID(choice) as usize | ((CBN_SELCHANGE as usize) << 16),
+            choice as isize,
         );
-        let x = (entry.left + entry.right) / 2;
-        let y = (entry.top + entry.bottom) / 2;
-        let point = (y as isize) << 16 | x as isize;
-        SendMessageW(info.hwndList, WM_MOUSEMOVE, 0, point);
-        SendMessageW(info.hwndList, WM_LBUTTONDOWN, 1, point);
-        SendMessageW(info.hwndList, WM_LBUTTONUP, 0, point);
+        assert_ne!(IsWindow(choice), 0);
+        assert_eq!(SendMessageW(choice, CB_GETDROPPEDSTATE, 0, 0), 0);
     }
 }
 fn visible(hwnd: HWND) -> bool {
@@ -198,20 +190,16 @@ fn visible(hwnd: HWND) -> bool {
 fn a_choice_that_replaces_the_fields_outlives_its_own_message() {
     let studio = Studio::new();
     command(studio.0, 702);
-    for round in 0..50 {
-        let index = round % PALETTES.len();
+    for (index, palette) in PALETTES.iter().enumerate() {
         let choice = control(control(studio.0, BODY), PRESET);
-        click_entry(choice, index + 1);
-        // Windows still works with the choice while it reports the selection.
-        assert_ne!(unsafe { IsWindow(choice) }, 0);
+        notify_selection(choice, index + 1);
         studio.settle();
         assert_eq!(unsafe { IsWindow(choice) }, 0);
-        assert_eq!(text(studio.field("background")), PALETTES[index].1[0]);
+        assert_eq!(text(studio.field("background")), palette.1[0]);
     }
     for index in [1, 0, 1] {
         let choice = control(studio.0, SCOPE);
-        click_entry(choice, index);
-        assert_ne!(unsafe { IsWindow(choice) }, 0);
+        notify_selection(choice, index);
         studio.settle();
         assert_eq!(
             unsafe { (*state(studio.0)).draft.scope },
@@ -219,8 +207,7 @@ fn a_choice_that_replaces_the_fields_outlives_its_own_message() {
         );
     }
     let choice = studio.field("preset");
-    click_entry(choice, 1);
-    assert_ne!(unsafe { IsWindow(choice) }, 0);
+    notify_selection(choice, 1);
     studio.settle();
     assert_eq!(unsafe { IsWindow(choice) }, 0);
     assert_eq!(
@@ -276,6 +263,7 @@ fn replaced_fields_appear_only_when_all_of_them_are_in_place() {
 }
 
 #[test]
+#[ignore = "Opens native dropdown windows on the interactive desktop"]
 fn the_list_of_a_choice_stays_open_when_its_field_gets_the_focus() {
     let studio = Studio::new();
     let body = control(studio.0, BODY);

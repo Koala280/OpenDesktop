@@ -17,19 +17,19 @@ thread_local! {
     static RUNNING: RefCell<Option<(u64, Receiver<Saved>)>> = const { RefCell::new(None) };
 }
 
-pub fn changed(store: &Store, settings: &Settings) {
+pub fn changed(store: &Store, settings: Settings) {
     CHANGES.set(CHANGES.get() + 1);
-    UNSAVED.set(Some((store.clone(), settings.clone())));
+    UNSAVED.set(Some((store.clone(), settings)));
 }
 
 /// Starts to save. False while an earlier save is still being written: only one runs
 /// at a time, so that an older state never replaces a newer one.
-pub fn start(main: HWND, store: &Store, settings: &Settings) -> bool {
+pub fn start(main: HWND, store: &Store, settings: Settings) -> bool {
     if RUNNING.with_borrow(Option::is_some) {
         return false;
     }
     let (sender, receiver) = channel();
-    let (target, state) = (store.clone(), settings.clone());
+    let (target, state) = (store.clone(), settings);
     let main = main as usize;
     let work = move || {
         let _ = sender.send(target.save(&state));
@@ -147,9 +147,9 @@ mod tests {
         fixture.1.save(&Fixture::settings("en")).unwrap();
         let lock = fixture.lock();
         let settings = Fixture::settings("de");
-        changed(&fixture.1, &settings);
+        changed(&fixture.1, settings.clone());
         let started = Instant::now();
-        assert!(start(null_mut(), &fixture.1, &settings));
+        assert!(start(null_mut(), &fixture.1, settings));
         assert!(finished().is_none());
         assert!(started.elapsed() < Duration::from_millis(250));
         drop(lock);
@@ -167,11 +167,11 @@ mod tests {
         fixture.1.save(&Fixture::settings("en")).unwrap();
         let lock = fixture.lock();
         let older = Fixture::settings("de");
-        changed(&fixture.1, &older);
-        assert!(start(null_mut(), &fixture.1, &older));
+        changed(&fixture.1, older.clone());
+        assert!(start(null_mut(), &fixture.1, older));
         let newer = Fixture::settings("lv");
-        changed(&fixture.1, &newer);
-        assert!(!start(null_mut(), &fixture.1, &newer), "two saves at once");
+        changed(&fixture.1, newer.clone());
+        assert!(!start(null_mut(), &fixture.1, newer), "two saves at once");
         drop(lock);
         // Windows signs the person out.
         now();
@@ -185,8 +185,8 @@ mod tests {
         fixture.1.save(&Fixture::settings("en")).unwrap();
         let lock = fixture.lock();
         let settings = Fixture::settings("de");
-        changed(&fixture.1, &settings);
-        assert!(start(null_mut(), &fixture.1, &settings));
+        changed(&fixture.1, settings.clone());
+        assert!(start(null_mut(), &fixture.1, settings));
         let started = Instant::now();
         let result = loop {
             if let Some(result) = finished() {

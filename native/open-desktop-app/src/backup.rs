@@ -83,7 +83,7 @@ pub fn create(
         reason,
         moves,
         protect,
-        capture(&[crate::shell::desktop()], &settings.storages()),
+        capture_desktops(settings),
     )
 }
 
@@ -327,6 +327,12 @@ fn read_legacy(path: &Path) -> Result<Backup, String> {
     })
 }
 
+fn capture_desktops(settings: &Settings) -> Vec<Reference> {
+    let mut storages = settings.storages();
+    storages.extend(crate::shell::shared_storage());
+    capture(&crate::shell::desktops(), &storages)
+}
+
 pub fn capture(roots: &[PathBuf], storages: &[PathBuf]) -> Vec<Reference> {
     use std::os::windows::fs::MetadataExt;
     let mut paths = std::collections::HashSet::new();
@@ -398,7 +404,7 @@ pub fn restore(
     let mut storages = current.clone();
     storages.remember_storages(&backup.settings);
     let (mut skipped, restored) = restore_recorded_moves(&backup.moves);
-    let current = capture(&[crate::shell::desktop()], &storages.storages());
+    let current = capture_desktops(&storages);
     let mut candidates: std::collections::HashMap<Identity, Vec<PathBuf>> =
         std::collections::HashMap::new();
     for reference in current {

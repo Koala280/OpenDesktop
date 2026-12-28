@@ -725,38 +725,38 @@ impl Engine {
                 Err(error) => (Vec::new(), false, Some(error)),
             };
         }
-        let root = Path::new(&tab.folder_path);
         let mut preparing = false;
         let mut entries = Vec::new();
-        let paths: Result<Vec<PathBuf>, String> = if tab.pinned() {
-            Ok(tab.pinned_items.iter().map(PathBuf::from).collect())
-        } else if query.chars().count() >= 2 {
-            if let Some(index) = self.indexes.get_mut(root) {
-                preparing = index.preparing();
-                index
-                    .prepare_search()
-                    .and_then(|()| index.search(query, tab.show_file_extensions, &cancelled))
-            } else {
-                preparing = true;
-                Ok(Vec::new())
-            }
-        } else {
-            fs::read_dir(root)
-                .map_err(|e| {
-                    if self.indexes.contains_key(root) {
-                        self.missing.insert(root);
+        let mut paths = Vec::new();
+        let mut failure = None;
+        for root in std::iter::once(Path::new(&tab.folder_path)).chain(tab.shared_sort_folder()) {
+            if tab.pinned() {
+                paths.extend(tab.pinned_items.iter().map(PathBuf::from));
+            } else if query.chars().count() >= 2 {
+                if let Some(index) = self.indexes.get_mut(root) {
+                    preparing |= index.preparing();
+                    match index
+                        .prepare_search()
+                        .and_then(|()| index.search(query, tab.show_file_extensions, &cancelled))
+                    {
+                        Ok(found) => paths.extend(found),
+                        Err(error) => failure = Some(error),
                     }
-                    format!("Cannot open {}: {e}", root.display())
-                })
-                .map(|found| {
-                    entries = found.filter_map(Result::ok).collect();
-                    Vec::new()
-                })
-        };
-        let paths = match paths {
-            Ok(paths) => paths,
-            Err(error) => return (Vec::new(), preparing, Some(error)),
-        };
+                } else {
+                    preparing = true;
+                }
+            } else {
+                match fs::read_dir(root) {
+                    Ok(found) => entries.extend(found.filter_map(Result::ok)),
+                    Err(error) => {
+                        if self.indexes.contains_key(root) {
+                            self.missing.insert(root);
+                        }
+                        failure = Some(format!("Cannot open {}: {error}", root.display()));
+                    }
+                }
+            }
+        }
         let needle = query.to_lowercase();
         let mut rows = Vec::with_capacity(paths.len() + entries.len());
         let extensions = tab.show_file_extensions;
@@ -812,7 +812,7 @@ impl Engine {
                 return (
                     keyed.into_iter().map(|(_, row)| row).collect(),
                     preparing,
-                    None,
+                    failure,
                 );
             }
             rows.sort_by(|a, b| {
@@ -831,7 +831,7 @@ impl Engine {
                     .then_with(|| ordinal(&a.name, &b.name))
             });
         }
-        (rows, preparing, None)
+        (rows, preparing, failure)
     }
     fn step(&mut self) {
         let _background = Background::enter();
@@ -1083,6 +1083,26 @@ mod tests {
             last_status: None,
             missing: Missing::default(),
         };
+        let shared = root.with_extension("public");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("IO Center.lnk"), "shortcut").unwrap();
+        let mut tab = Tab::folder(&root);
+        tab.extra
+            .insert("SortPrimaryFolder".into(), tab.folder_path.clone().into());
+        tab.extra.insert(
+            "SortPublicFolder".into(),
+            shared.to_string_lossy().into_owned().into(),
+        );
+        let (rows, _, error) = engine.list(&tab, "", 0, false, || false);
+        assert!(error.is_none());
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[1].path, shared.join("IO Center.lnk"));
+        let (rows, _, _) = engine.list(&tab, "i", 0, false, || false);
+        assert!(
+            rows.iter()
+                .any(|row| row.path == shared.join("IO Center.lnk"))
+        );
+        fs::remove_dir_all(shared).unwrap();
         for extensions in [true, false] {
             let tab = Tab {
                 show_file_extensions: extensions,

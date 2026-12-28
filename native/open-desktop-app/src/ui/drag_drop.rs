@@ -36,7 +36,7 @@ fn contains_path(parent: &Path, child: &Path) -> bool {
     })
 }
 
-pub(super) fn folder_at(hwnd: HWND, mut point: POINT) -> Option<PathBuf> {
+pub(super) fn item_at(hwnd: HWND, mut point: POINT) -> Option<usize> {
     let list = control(hwnd, LIST);
     let mut bounds = RECT::default();
     unsafe {
@@ -53,9 +53,11 @@ pub(super) fn folder_at(hwnd: HWND, mut point: POINT) -> Option<PathBuf> {
         ..Default::default()
     };
     let item = unsafe { SendMessageW(list, LVM_HITTEST, 0, &mut hit as *mut _ as isize) };
-    if item < 0 {
-        return None;
-    }
+    usize::try_from(item).ok()
+}
+
+pub(super) fn folder_at(hwnd: HWND, point: POINT) -> Option<PathBuf> {
+    let item = item_at(hwnd, point)?;
     VIEWS.with(|views| {
         let views = views.borrow();
         let view = views.get(&(hwnd as usize))?;
@@ -63,7 +65,7 @@ pub(super) fn folder_at(hwnd: HWND, mut point: POINT) -> Option<PathBuf> {
             return None;
         }
         view.rows
-            .get(item as usize)
+            .get(item)
             .filter(|row| row.directory)
             .map(|row| row.path.clone())
     })

@@ -159,6 +159,7 @@ enum Event {
     Activate(usize, usize),
     Column(usize, usize),
     Context(usize, POINT),
+    HeaderContext(usize, POINT),
     Drop(usize, Vec<PathBuf>, bool, bool, Option<PathBuf>),
     Hotkey(i32),
     Timer(usize),
@@ -1435,6 +1436,31 @@ unsafe extern "system" fn window_proc(
             return unsafe { DefWindowProcW(hwnd, message, wparam, -1) };
         }
         WM_NCHITTEST if chrome::panel(hwnd) => return chrome::hit_test(hwnd, lparam),
+        WM_NCRBUTTONUP if chrome::panel(hwnd) && wparam == HTCAPTION as usize => {
+            emit(Event::HeaderContext(
+                hwnd as usize,
+                POINT {
+                    x: lparam as i16 as i32,
+                    y: (lparam >> 16) as i16 as i32,
+                },
+            ));
+            return 0;
+        }
+        WM_RBUTTONUP
+            if chrome::panel(hwnd)
+                && ((lparam >> 16) as i16 as i32)
+                    < chrome::scale(hwnd, chrome::header_height(hwnd)) =>
+        {
+            let mut point = POINT {
+                x: lparam as i16 as i32,
+                y: (lparam >> 16) as i16 as i32,
+            };
+            unsafe {
+                ClientToScreen(hwnd, &mut point);
+            }
+            emit(Event::HeaderContext(hwnd as usize, point));
+            return 0;
+        }
         WM_NCLBUTTONDBLCLK if chrome::panel(hwnd) && wparam == HTCAPTION as usize => {
             emit(Event::HeaderDoubleClick(hwnd as usize));
             return 0;
@@ -1754,7 +1780,14 @@ unsafe extern "system" fn window_proc(
                     GetCursorPos(&mut point);
                 }
             }
-            emit(Event::Context(hwnd as usize, point));
+            if chrome::panel(hwnd)
+                && (wparam as HWND == control(hwnd, TABS)
+                    || (lparam != -1 && drag_drop::item_at(hwnd, point).is_none()))
+            {
+                emit(Event::HeaderContext(hwnd as usize, point));
+            } else {
+                emit(Event::Context(hwnd as usize, point));
+            }
             return 0;
         }
         WM_DROPFILES => {

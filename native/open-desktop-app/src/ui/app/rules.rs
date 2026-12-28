@@ -110,6 +110,7 @@ impl App {
             }
             Action::Automatic(enabled) => {
                 self.settings.desktop_auto_sort.auto_sort_enabled = enabled;
+                self.schedule_existing_desktop();
                 self.configure();
                 self.changed();
                 sort_rules::refresh(page, &self.settings.desktop_auto_sort);

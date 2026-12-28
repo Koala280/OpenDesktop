@@ -808,7 +808,7 @@ pub(super) fn keyboard_focus(hwnd: HWND) -> bool {
             && SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS as isize == 0
     }
 }
-pub(super) fn tooltips(parent: HWND, controls: &[u16]) {
+fn create_tooltip(parent: HWND) -> HWND {
     unsafe {
         let tooltip = CreateWindowExW(
             WS_EX_TOPMOST,
@@ -825,6 +825,12 @@ pub(super) fn tooltips(parent: HWND, controls: &[u16]) {
             null(),
         );
         SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, scale(parent, 280) as isize);
+        tooltip
+    }
+}
+pub(super) fn tooltips(parent: HWND, controls: &[u16]) {
+    unsafe {
+        let tooltip = create_tooltip(parent);
         for id in controls {
             let tool = TTTOOLINFOW {
                 cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
@@ -918,7 +924,7 @@ pub(super) fn setup_tabs(hwnd: HWND) {
     unsafe {
         SetWindowTheme(hwnd, wide("").as_ptr(), wide("").as_ptr());
         SendMessageW(hwnd, TCM_SETMINTABWIDTH, 0, 1);
-        SetWindowSubclass(hwnd, Some(tabs_proc), 3, 0);
+        SetWindowSubclass(hwnd, Some(tabs_proc), 3, create_tooltip(hwnd) as usize);
     }
 }
 fn draw_tabs(hwnd: HWND, print: Option<HDC>) {
@@ -1190,14 +1196,87 @@ fn paint_tab_selection(
         }
     }
 }
+fn tab_clipped(width: i32, padding: i32, text: i32) -> bool {
+    text > 0 && text > width - 2 * padding
+}
+
+#[test]
+fn tab_clipped_only_when_caption_overflows() {
+    assert!(!tab_clipped(100, 10, 80));
+    assert!(tab_clipped(100, 10, 81));
+    assert!(tab_clipped(100, 15, 80));
+    assert!(!tab_clipped(10, 10, 0));
+}
+
+fn set_tab_tip(hwnd: HWND, tip: HWND, index: isize) {
+    unsafe {
+        let mut tool = TTTOOLINFOW {
+            cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+            hwnd,
+            uId: 1,
+            ..std::mem::zeroed()
+        };
+        SendMessageW(tip, TTM_POP, 0, 0);
+        SendMessageW(tip, TTM_DELTOOLW, 0, &tool as *const _ as isize);
+        if index < 0
+            || SendMessageW(
+                hwnd,
+                TCM_GETITEMRECT,
+                index as usize,
+                &mut tool.rect as *mut _ as isize,
+            ) == 0
+        {
+            return;
+        }
+        let mut caption = vec![0u16; 256];
+        let len = loop {
+            let mut item = TCITEMW {
+                mask: TCIF_TEXT,
+                pszText: caption.as_mut_ptr(),
+                cchTextMax: caption.len() as i32,
+                ..std::mem::zeroed()
+            };
+            if SendMessageW(
+                hwnd,
+                TCM_GETITEMW,
+                index as usize,
+                &mut item as *mut _ as isize,
+            ) == 0
+            {
+                return;
+            }
+            let len = caption
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(caption.len());
+            if len + 1 < caption.len() {
+                break len;
+            }
+            caption.resize(caption.len() * 2, 0);
+        };
+        let parent = GetParent(hwnd);
+        let dc = GetDC(hwnd);
+        let old = SelectObject(dc, font(parent, 1));
+        let mut size = SIZE::default();
+        GetTextExtentPoint32W(dc, caption.as_ptr(), len as i32, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        if tab_clipped(tool.rect.right - tool.rect.left, scale(parent, 10), size.cx) {
+            tool.lpszText = caption.as_mut_ptr();
+            SendMessageW(tip, TTM_ADDTOOLW, 0, &tool as *const _ as isize);
+        }
+    }
+}
+
 unsafe extern "system" fn tabs_proc(
     hwnd: HWND,
     message: u32,
     w: WPARAM,
     l: LPARAM,
     _: usize,
-    _: usize,
+    tip: usize,
 ) -> LRESULT {
+    let tip = tip as HWND;
     match message {
         WM_NCHITTEST => unsafe {
             let mut point = POINT {
@@ -1233,8 +1312,17 @@ unsafe extern "system" fn tabs_proc(
             let index = SendMessageW(hwnd, TCM_HITTEST, 0, &mut hit as *mut _ as isize) + 1;
             if GetPropW(hwnd, HOVER.as_ptr()) as isize != index {
                 SetPropW(hwnd, HOVER.as_ptr(), index as _);
+                set_tab_tip(hwnd, tip, index - 1);
                 InvalidateRect(hwnd, null(), 0);
             }
+            let event = MSG {
+                hwnd,
+                message,
+                wParam: w,
+                lParam: l,
+                ..std::mem::zeroed()
+            };
+            SendMessageW(tip, TTM_RELAYEVENT, 0, &event as *const _ as isize);
             let mut track = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
                 dwFlags: TME_LEAVE,
@@ -1243,7 +1331,9 @@ unsafe extern "system" fn tabs_proc(
             };
             TrackMouseEvent(&mut track);
         },
-        WM_MOUSELEAVE => unsafe {
+        WM_MOUSELEAVE | WM_SIZE | WM_SHOWWINDOW | WM_LBUTTONDOWN | TCM_SETCURSEL | TCM_SETITEMW
+        | TCM_DELETEITEM | TCM_INSERTITEMW | TCM_SETITEMSIZE => unsafe {
+            set_tab_tip(hwnd, tip, -1);
             RemovePropW(hwnd, HOVER.as_ptr());
             InvalidateRect(hwnd, null(), 0);
         },

@@ -41,6 +41,22 @@ fn describe(monitor: HMONITOR) -> Option<Monitor> {
         })
     }
 }
+/// Older saves can contain an open hover panel flush with the taskbar.
+pub(super) fn folded_top(panel: &Panel) -> f64 {
+    let bounds = RECT {
+        left: panel.left as i32,
+        top: panel.top as i32,
+        right: (panel.left + panel.width) as i32,
+        bottom: (panel.top + panel.height) as i32,
+    };
+    if let Some(monitor) = describe(monitor_of(&bounds)) {
+        if bounds.bottom == monitor.work.bottom {
+            let header = PANEL_HEADER_HEIGHT * monitor.dpi as i32 / 96;
+            return f64::from(bounds.bottom - header);
+        }
+    }
+    panel.top
+}
 fn differ(a: &RECT, b: &RECT) -> bool {
     (a.left, a.top, a.right, a.bottom) != (b.left, b.top, b.right, b.bottom)
 }

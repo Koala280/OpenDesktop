@@ -147,7 +147,11 @@ fn draw(hwnd: HWND, kind: usize, print: Option<HDC>) {
     let parent = unsafe { GetParent(hwnd) };
     chrome::paint(hwnd, print, |dc, bounds| {
         with_palette(parent, |p| {
-            let hot = !unsafe { GetPropW(hwnd, HOT.as_ptr()) }.is_null();
+            let hot = if kind == 1 {
+                HOT_CHECK.get() == hwnd && pointer_over(hwnd)
+            } else {
+                !unsafe { GetPropW(hwnd, HOT.as_ptr()) }.is_null()
+            };
             let focus = chrome::keyboard_focus(hwnd);
             let enabled = unsafe { IsWindowEnabled(hwnd) != 0 };
             let ink = if enabled { p.text } else { p.muted };
@@ -160,7 +164,11 @@ fn draw(hwnd: HWND, kind: usize, print: Option<HDC>) {
                 dc,
                 &area,
                 chrome::scale(parent, 12),
-                motion::color(hwnd, 0, if hot { p.hover } else { p.surface }),
+                if kind == 1 {
+                    if hot { p.hover } else { p.surface }
+                } else {
+                    motion::color(hwnd, 0, if hot { p.hover } else { p.surface })
+                },
                 motion::color(
                     hwnd,
                     1,
@@ -284,6 +292,44 @@ pub fn draw_choice(draw: &DRAWITEMSTRUCT) {
         );
     });
 }
+const CHECK_HOVER_TIMER: usize = 0x4f444843;
+thread_local! {
+    static HOT_CHECK: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+}
+
+fn pointer_over(hwnd: HWND) -> bool {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) != 0 && WindowFromPoint(point) == hwnd }
+}
+
+// A delayed leave from the previous row must never clear the current one.
+fn update_check_hover(hwnd: HWND, over: bool) {
+    let previous = HOT_CHECK.get();
+    if (previous == hwnd) == over {
+        return;
+    }
+    HOT_CHECK.set(if over { hwnd } else { null_mut() });
+    unsafe {
+        if !previous.is_null() {
+            KillTimer(previous, CHECK_HOVER_TIMER);
+
+            InvalidateRect(previous, null(), 0);
+        }
+        if over {
+            let mut tracking = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut tracking);
+            // Recover from missed leave notifications, including during capture.
+            SetTimer(hwnd, CHECK_HOVER_TIMER, 60, None);
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
 unsafe extern "system" fn control_proc(
     hwnd: HWND,
     message: u32,
@@ -299,7 +345,21 @@ unsafe extern "system" fn control_proc(
     if kind != 3 && message == WM_ERASEBKGND {
         return 1;
     }
-    if message == WM_MOUSEMOVE {
+    if kind == 1 {
+        match message {
+            WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED => {
+                update_check_hover(hwnd, pointer_over(hwnd))
+            }
+            WM_MOUSELEAVE | WM_NCDESTROY => update_check_hover(hwnd, false),
+            WM_TIMER if w == CHECK_HOVER_TIMER => {
+                if !pointer_over(hwnd) {
+                    update_check_hover(hwnd, false);
+                }
+                return 0;
+            }
+            _ => {}
+        }
+    } else if message == WM_MOUSEMOVE {
         unsafe {
             if GetPropW(hwnd, HOT.as_ptr()).is_null() {
                 SetPropW(hwnd, HOT.as_ptr(), 1usize as _);
@@ -314,7 +374,7 @@ unsafe extern "system" fn control_proc(
             }
         }
     }
-    if matches!(message, WM_MOUSELEAVE | WM_NCDESTROY) {
+    if kind != 1 && matches!(message, WM_MOUSELEAVE | WM_NCDESTROY) {
         unsafe {
             RemovePropW(hwnd, HOT.as_ptr());
             InvalidateRect(hwnd, null(), 0);
@@ -347,4 +407,43 @@ unsafe extern "system" fn control_proc(
         }
     }
     result
+}
+
+#[test]
+fn check_hover_switch_and_exit() {
+    unsafe {
+        let parent = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            320,
+            120,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!parent.is_null());
+        let a = check(parent, "A", 101, true);
+        let b = check(parent, "B", 102, false);
+        assert!(!a.is_null() && !b.is_null());
+        let focus = GetFocus();
+        for _ in 0..20 {
+            update_check_hover(a, true);
+            update_check_hover(b, true);
+            SendMessageW(a, WM_MOUSELEAVE, 0, 0);
+            assert_eq!(HOT_CHECK.get(), b);
+        }
+        SendMessageW(b, WM_TIMER, CHECK_HOVER_TIMER, 0);
+        assert!(HOT_CHECK.get().is_null());
+        assert_eq!(GetFocus(), focus);
+        assert_eq!(SendMessageW(a, BM_GETCHECK, 0, 0), 1);
+        assert_eq!(SendMessageW(b, BM_GETCHECK, 0, 0), 0);
+        update_check_hover(a, true);
+        DestroyWindow(parent);
+        assert!(HOT_CHECK.get().is_null());
+    }
 }

@@ -476,9 +476,73 @@ fn kept_open_panels_start_folded_in_their_own_place() {
     fixture.app.capture_geometry();
     let panel = &fixture.app.settings.windows[0];
     assert!(!panel.is_collapsed && panel.top < start.top as f64);
+    let saved = fixture.app.restart_settings();
+    assert!(saved.windows[0].is_collapsed);
+    assert_eq!(saved.windows[0].top, start.top as f64);
+    assert!(!fixture.app.settings.windows[0].is_collapsed);
     fixture.app.fold_for_next_start();
     let panel = &fixture.app.settings.windows[0];
     assert!(panel.is_collapsed);
     assert_eq!((panel.left, panel.top), (100.0, start.top as f64));
     assert_eq!(panel.expanded_height, 400.0);
+}
+
+#[test]
+fn autosave_keeps_a_deliberately_moved_panel_in_place() {
+    let mut fixture = Fixture::new(true, "both");
+    fixture.app.header_click(fixture.hwnd, false);
+    fixture.app.capture_geometry();
+    fixture.app.settings.windows[0].top = 275.0;
+    assert_eq!(fixture.app.restart_settings().windows[0].top, 275.0);
+}
+
+#[test]
+fn startup_folds_only_open_hover_panels_at_the_work_area_edge() {
+    let mut fixture = Fixture::new(true, "both");
+    let mut work = RECT::default();
+    unsafe {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
+    }
+    let settings = &mut fixture.app.settings;
+    let panel = &mut settings.windows[0];
+    panel.is_collapsed = false;
+    panel.height = 354.0;
+    panel.top = f64::from(work.bottom - 354);
+    panel.left = f64::from(work.left);
+    let mut floating = panel.clone();
+    floating.top -= 20.0;
+    let mut collapsed = panel.clone();
+    collapsed.is_collapsed = true;
+    collapsed.height = 48.0;
+    settings.windows.extend([floating, collapsed]);
+    behavior::start_folded(settings);
+    assert_eq!(
+        settings.windows[0].top,
+        f64::from(work.bottom - chrome::scale(fixture.hwnd as _, PANEL_HEADER_HEIGHT))
+    );
+    assert_eq!(settings.windows[1].top, f64::from(work.bottom - 374));
+    assert_eq!(settings.windows[2].top, f64::from(work.bottom - 354));
+}
+
+#[test]
+fn folded_caption_and_fixed_header_route_one_panel_menu() {
+    let fixture = Fixture::new(true, "both");
+    for (message, x) in [(WM_NCRBUTTONUP, -200), (WM_RBUTTONUP, 20)] {
+        EVENTS.with_borrow_mut(|events| events.clear());
+        unsafe {
+            window_proc(
+                fixture.hwnd as _,
+                message,
+                HTCAPTION as usize,
+                (20 << 16) | (x as u16 as isize),
+            );
+        }
+        let events = EVENTS.take();
+        assert_eq!(events.len(), 1);
+        let Some(Event::HeaderContext(hwnd, point)) = events.front() else {
+            panic!("missing header menu")
+        };
+        assert_eq!(*hwnd, fixture.hwnd);
+        assert_eq!(point.x, if x < 0 { x } else { fixture.bounds().left + x });
+    }
 }

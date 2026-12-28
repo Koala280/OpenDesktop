@@ -61,7 +61,6 @@ Source: "{#MyPublishDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{code:InstalledExeName}"
-Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{code:InstalledExeName}"; Tasks: desktopicon
 
 [Run]
@@ -96,13 +95,13 @@ begin
     Result := 'DesktopPlus.exe';
 end;
 
-// Only retire an installer-created shortcut after its replacement exists.
+// Require the replacement launcher or the uninstaller itself to exist.
 // Leave unrelated files and customized targets in the old group alone.
-procedure RetireShortcut(const OldLink, NewLink, Target: string);
+procedure RetireShortcut(const OldLink, RequiredFile, Target: string);
 var
   Shell, Link: Variant;
 begin
-  if not FileExists(OldLink) or not FileExists(NewLink) then Exit;
+  if not FileExists(OldLink) or not FileExists(RequiredFile) then Exit;
   try
     Shell := CreateOleObject('WScript.Shell');
     Link := Shell.CreateShortcut(OldLink);
@@ -113,18 +112,26 @@ begin
   end;
 end;
 
+procedure RetireUninstallLinks(const Folder, AppName: string);
+var
+  Uninstaller: string;
+begin
+  Uninstaller := ExpandConstant('{uninstallexe}');
+  RetireShortcut(Folder + '\Uninstall ' + AppName + '.lnk', Uninstaller, Uninstaller);
+  RetireShortcut(Folder + '\' + AppName + ' entfernen.lnk', Uninstaller, Uninstaller);
+end;
+
 procedure UpdateShortcuts();
 var
-  OldGroup, OldExe, Uninstaller, NewUninstallLink: string;
+  OldGroup, OldExe: string;
 begin
-  if InstalledExeName('') <> 'DesktopPlus.exe' then Exit;
+  RetireUninstallLinks(ExpandConstant('{group}'), '{#MyAppName}');
+  RetireUninstallLinks(ExpandConstant('{userprograms}\{#MyAppName}'), '{#MyAppName}');
   OldGroup := ExpandConstant('{userprograms}\DesktopPlus');
+  RetireUninstallLinks(OldGroup, 'DesktopPlus');
+  if InstalledExeName('') <> 'DesktopPlus.exe' then Exit;
   OldExe := ExpandConstant('{app}\DesktopPlus.exe');
-  Uninstaller := ExpandConstant('{uninstallexe}');
-  NewUninstallLink := ExpandConstant('{group}\{cm:UninstallProgram,{#MyAppName}}.lnk');
   RetireShortcut(OldGroup + '\DesktopPlus.lnk', ExpandConstant('{group}\{#MyAppName}.lnk'), OldExe);
-  RetireShortcut(OldGroup + '\Uninstall DesktopPlus.lnk', NewUninstallLink, Uninstaller);
-  RetireShortcut(OldGroup + '\DesktopPlus entfernen.lnk', NewUninstallLink, Uninstaller);
   RetireShortcut(ExpandConstant('{autodesktop}\DesktopPlus.lnk'),
     ExpandConstant('{autodesktop}\{#MyAppName}.lnk'), OldExe);
   RemoveDir(OldGroup);

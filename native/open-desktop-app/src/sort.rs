@@ -15,6 +15,7 @@ pub struct Report {
     pub moved: usize,
     pub duplicates: usize,
     pub errors: Vec<String>,
+    pub shared: HashMap<String, PathBuf>,
     pub targets: HashMap<String, PathBuf>,
     pub remaps: Vec<(PathBuf, PathBuf)>,
 }
@@ -30,12 +31,31 @@ pub fn run(
     backups: &Path,
     waiting: &HashSet<OsString>,
 ) -> Result<Report, String> {
-    let storages = settings.storages();
+    run_with_shared(
+        settings,
+        roots,
+        backups,
+        waiting,
+        shell::shared_storage().as_deref(),
+    )
+}
+
+// The first root is personal. A second root belongs to all Windows users.
+fn run_with_shared(
+    settings: &Settings,
+    roots: &[PathBuf],
+    backups: &Path,
+    waiting: &HashSet<OsString>,
+    public: Option<&Path>,
+) -> Result<Report, String> {
+    let mut storages = settings.storages();
+    storages.extend(public.map(Path::to_owned));
     let storage = &storages[0];
     let mut report = Report {
         moved: 0,
         duplicates: 0,
         errors: Vec::new(),
+        shared: HashMap::new(),
         targets: HashMap::new(),
         remaps: Vec::new(),
     };
@@ -46,9 +66,10 @@ pub fn run(
         .filter(|rule| rule.enabled)
         .collect();
     let mut destinations = HashMap::new();
+    let shared_tab = |path: &str| public.is_some_and(|base| contains(base, Path::new(path)));
     for panel in &settings.windows {
         for tab in panel.tabs.as_deref().unwrap_or_default() {
-            if !tab.pinned() && !tab.folder_path.is_empty() {
+            if !shared_tab(&tab.folder_path) && !tab.pinned() && !tab.folder_path.is_empty() {
                 destinations.insert(tab.tab_name.to_lowercase(), PathBuf::from(&tab.folder_path));
             }
         }
@@ -59,12 +80,11 @@ pub fn run(
             .unwrap_or_default()
             .iter()
             .any(|tab| !tab.pinned() && tab.tab_name.eq_ignore_ascii_case(&panel.panel_title));
-        if let Some(tab) = panel
-            .tabs
-            .as_ref()
-            .filter(|_| !named)
-            .and_then(|tabs| tabs.get(panel.active_tab_index))
-        {
+        if let Some(tab) = panel.tabs.as_ref().filter(|_| !named).and_then(|tabs| {
+            tabs.get(panel.active_tab_index)
+                .filter(|tab| !shared_tab(&tab.folder_path))
+                .or_else(|| tabs.iter().find(|tab| !shared_tab(&tab.folder_path)))
+        }) {
             if !tab.pinned() && !tab.folder_path.is_empty() {
                 destinations.insert(
                     panel.panel_title.to_lowercase(),
@@ -91,6 +111,12 @@ pub fn run(
             .any(|root| folder == *root || root.starts_with(&folder))
         {
             return Err("A sort target cannot contain the source desktop.".into());
+        }
+        if let Some(base) = public {
+            let category = base.join(sanitize(name));
+            if !is_redirected(base) && !is_redirected(&category) && category.is_dir() {
+                report.shared.insert(name.to_owned(), category);
+            }
         }
         report.targets.insert(name.to_owned(), folder.clone());
         if links.contains_key(&folder) {
@@ -128,7 +154,14 @@ pub fn run(
         }
         links.insert(folder, map);
     }
-    for root in roots {
+    for (index, root) in roots.iter().enumerate() {
+        let shared = index != 0;
+        if shared && public.is_none() {
+            report
+                .errors
+                .push(format!("{}: Public Documents unavailable", root.display()));
+            continue;
+        }
         let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(error) => {
@@ -136,7 +169,15 @@ pub fn run(
                 continue;
             }
         };
-        let entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        let entries: Vec<_> = entries
+            .filter_map(|result| {
+                result
+                    .map_err(|error| {
+                        report.errors.push(format!("{}: {error}", root.display()));
+                    })
+                    .ok()
+            })
+            .collect();
         let downloading = entries.iter().any(|entry| {
             Path::new(&entry.file_name())
                 .extension()
@@ -161,7 +202,9 @@ pub fn run(
                     continue;
                 }
             };
-            if metadata.is_dir() && metadata.file_attributes() & (4 | 0x400) != 0 {
+            if metadata.file_attributes() & (4 | 0x400) != 0
+                || shared && metadata.file_attributes() & 2 != 0
+            {
                 continue;
             }
             // Hidden files belong to other programs, like the marker of an open
@@ -187,12 +230,50 @@ pub fn run(
             {
                 continue;
             }
+            let shared_folder;
+            let (folder, storage) = if shared {
+                let base = public.unwrap();
+                shared_folder = base.join(sanitize(target));
+                if roots
+                    .iter()
+                    .any(|root| contains(root, base) || contains(base, root))
+                    || [base, &shared_folder].iter().any(|p| is_redirected(p))
+                {
+                    report
+                        .errors
+                        .push(format!("{}: unsafe shared destination", path.display()));
+                    continue;
+                }
+                if !links.contains_key(&shared_folder) {
+                    let mut map = HashMap::new();
+                    for entry in fs::read_dir(&shared_folder).into_iter().flatten().flatten() {
+                        if let Some(key) = shortcut_key(&entry.path()) {
+                            map.insert(key, entry.path());
+                        }
+                    }
+                    links.insert(shared_folder.clone(), map);
+                }
+                (&shared_folder, base)
+            } else {
+                (folder, storage.as_path())
+            };
             let key = shortcut_key(&path);
             let canonical = key
                 .as_ref()
                 .and_then(|key| links.get(folder).and_then(|map| map.get(key)))
                 .cloned();
             let destination = if canonical.is_some() {
+                if shared
+                    && (is_redirected(&storage.join(".DuplicateShortcuts"))
+                        || is_redirected(
+                            &storage.join(".DuplicateShortcuts").join(sanitize(target)),
+                        ))
+                {
+                    report
+                        .errors
+                        .push(format!("{}: unsafe duplicate destination", path.display()));
+                    continue;
+                }
                 unique(
                     &storage.join(".DuplicateShortcuts").join(sanitize(target)),
                     &name,
@@ -218,6 +299,19 @@ pub fn run(
                 target: target.into(),
                 canonical,
             });
+        }
+    }
+    for item in &plan {
+        if roots
+            .iter()
+            .skip(1)
+            .any(|root| item.movement.from.starts_with(root))
+        {
+            if let Some(folder) = report.targets.get(&item.target) {
+                if let Err(error) = fs::create_dir_all(folder) {
+                    report.errors.push(format!("{}: {error}", folder.display()));
+                }
+            }
         }
     }
     if plan.is_empty() {
@@ -253,7 +347,11 @@ pub fn run(
         }
         if let Some(parent) = movement.to.parent() {
             if let Err(error) = fs::create_dir_all(parent) {
-                report.errors.push(error.to_string());
+                report.errors.push(format!(
+                    "{} -> {}: {error}",
+                    movement.from.display(),
+                    parent.display()
+                ));
                 continue;
             }
         }
@@ -262,7 +360,15 @@ pub fn run(
             windows_sys::Win32::Storage::FileSystem::MoveFileExW(
                 shell::wide(&movement.from).as_ptr(),
                 shell::wide(&movement.to).as_ptr(),
-                windows_sys::Win32::Storage::FileSystem::MOVEFILE_COPY_ALLOWED,
+                if roots
+                    .iter()
+                    .skip(1)
+                    .any(|root| movement.from.starts_with(root))
+                {
+                    0 // Never copy shared files across volumes or change inherited permissions.
+                } else {
+                    windows_sys::Win32::Storage::FileSystem::MOVEFILE_COPY_ALLOWED
+                },
             )
         } == 0
         {
@@ -299,7 +405,13 @@ pub fn run(
         report
             .remaps
             .push((movement.from, item.canonical.unwrap_or(movement.to)));
-        let _ = item.target;
+        if let Some((from, to)) = report.remaps.last() {
+            if roots.iter().skip(1).any(|root| from.starts_with(root)) {
+                report
+                    .shared
+                    .insert(item.target, to.parent().unwrap().to_owned());
+            }
+        }
     }
     if report.moved + report.duplicates == 0 {
         // Nothing to undo. A file that is always in use must not fill the history.
@@ -307,6 +419,31 @@ pub fn run(
     }
     Ok(report)
 }
+fn is_redirected(path: &Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(meta) => !meta.is_dir() || meta.file_attributes() & 0x400 != 0,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Keep the original folder as the write target. Rows retain their real paths.
+pub fn attach_shared(settings: &mut Settings, primary: &Path, shared: &Path) {
+    for tab in settings
+        .windows
+        .iter_mut()
+        .flat_map(|panel| panel.tabs.iter_mut().flatten())
+    {
+        if !tab.pinned() && crate::desktop_items::same(Path::new(&tab.folder_path), primary) {
+            tab.extra
+                .insert("SortPrimaryFolder".into(), tab.folder_path.clone().into());
+            tab.extra.insert(
+                "SortPublicFolder".into(),
+                shared.to_string_lossy().into_owned().into(),
+            );
+        }
+    }
+}
+
 /// A panel would lose its folder if one of these moved.
 pub fn shown_folders(settings: &Settings) -> Vec<PathBuf> {
     settings
@@ -672,6 +809,95 @@ mod tests {
             let _ = fs::remove_dir_all(&self.root);
         }
     }
+    #[test]
+    fn public_and_private_use_separate_targets_and_restore_both() {
+        let mut desk = Desk::new();
+        let other = desk.root.join("PublicDesktop");
+        let base = desk.root.join("PublicDocuments");
+        fs::create_dir(&other).unwrap();
+        let roots = [desk.desktop.clone(), other.clone()];
+        let backups = desk.root.join("backups");
+        for (root, data) in roots.iter().zip(["personal", "public"]) {
+            fs::write(root.join("same.pdf"), data).unwrap();
+        }
+        fs::write(other.join("desktop.ini"), "keep").unwrap();
+        fs::write(other.join("pending.tmp"), "keep").unwrap();
+        let report = run_with_shared(
+            &desk.settings,
+            &roots,
+            &backups,
+            &HashSet::new(),
+            Some(&base),
+        )
+        .unwrap();
+        assert_eq!(report.moved, 2, "{:?}", report.errors);
+        let shared = &report.shared["Documents"];
+        let own = &report.targets["Documents"];
+        assert_eq!(
+            fs::read_to_string(shared.join("same.pdf")).unwrap(),
+            "public"
+        );
+        assert_eq!(
+            fs::read_to_string(own.join("same.pdf")).unwrap(),
+            "personal"
+        );
+        assert!(other.join("desktop.ini").exists() && other.join("pending.tmp").exists());
+        desk.settings.windows.push(crate::model::Panel::folder(own));
+        for _ in 0..2 {
+            attach_shared(&mut desk.settings, own, shared);
+        }
+        assert_eq!(
+            desk.settings
+                .windows
+                .last()
+                .unwrap()
+                .tabs
+                .as_ref()
+                .unwrap()
+                .len(),
+            1
+        );
+        let tab = desk.settings.windows.last_mut().unwrap().active_mut();
+        assert_eq!(tab.shared_sort_folder(), Some(shared.as_path()));
+        tab.folder_path = own.join("subfolder").to_string_lossy().into_owned();
+        assert!(tab.shared_sort_folder().is_none());
+        let backup = backup::read(&backup::list(&backups).unwrap()[0]).unwrap();
+        assert!(backup::restore_moves(&backup.moves).is_empty());
+        for root in roots {
+            assert!(root.join("same.pdf").exists());
+        }
+    }
+
+    #[test]
+    fn shared_duplicates_stay_public_and_blocked_destinations_leave_sources_intact() {
+        let desk = Desk::new();
+        let other = desk.root.join("PublicDesktop");
+        let base = desk.root.join("PublicDocuments");
+        fs::create_dir(&other).unwrap();
+        let roots = [desk.desktop.clone(), other.clone()];
+        let sort = || {
+            run_with_shared(
+                &desk.settings,
+                &roots,
+                &desk.root.join("backups"),
+                &HashSet::new(),
+                Some(&base),
+            )
+            .unwrap()
+        };
+        fs::write(&base, "blocked").unwrap();
+        fs::write(other.join("one.url"), "URL=https://example.org").unwrap();
+        assert_eq!(sort().errors.len(), 1);
+        assert!(other.join("one.url").exists());
+        fs::remove_file(&base).unwrap();
+        assert_eq!(sort().moved, 1);
+        fs::write(other.join("two.url"), "URL=https://example.org").unwrap();
+        let report = sort();
+        assert_eq!(report.duplicates, 1);
+        assert!(report.remaps[0].1.starts_with(&base));
+        assert_eq!(sort().moved, 0);
+    }
+
     #[test]
     fn another_storage_location_moves_nothing_and_keeps_everything_restorable() {
         let mut desk = Desk::new();
