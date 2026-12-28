@@ -7,6 +7,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Reason stored in the restore points that sorting creates before moving files.
+pub const BEFORE_SORT: &str = "Before auto-sort";
+/// Reason of the restore points that the user creates.
+pub const MANUAL: &str = "Manual backup";
+/// Number of restore points kept besides those created by the user.
+const KEPT: usize = 5;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Move {
     pub from: PathBuf,
@@ -70,14 +77,13 @@ pub fn create(
     moves: Vec<Move>,
     protect: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let managed = crate::config::local_data().join("AutoSortStorage");
     create_with_references(
         directory,
         settings,
         reason,
         moves,
         protect,
-        capture(&[crate::shell::desktop()], &managed),
+        capture(&[crate::shell::desktop()], &settings.storages()),
     )
 }
 
@@ -139,14 +145,32 @@ pub fn create_with_references(
     let mut files = list(directory)?;
     // The Rust app owns only its own restore points. Legacy archives remain available.
     files.retain(|file| file.parent() == Some(directory));
-    while files.len() > 5 {
-        let Some(index) = files
-            .iter()
-            .rposition(|file| file.as_path() != path && Some(file.as_path()) != protect)
-        else {
-            break;
-        };
-        fs::remove_file(files.remove(index)).map_err(|e| e.to_string())?;
+    if files.len() > KEPT {
+        // Points created by the user are only deleted by the user. Of the others,
+        // the oldest one from sorting is the only record of where the files
+        // sorted first came from, although every new desktop file adds a point.
+        let mut automatic = Vec::new();
+        let mut first_sort = None;
+        for file in files {
+            let reason = read(&file).map(|backup| backup.reason).unwrap_or_default();
+            if reason == BEFORE_SORT {
+                first_sort = Some(file.clone());
+            }
+            if reason != MANUAL {
+                automatic.push(file);
+            }
+        }
+        while automatic.len() > KEPT {
+            let Some(index) = automatic.iter().rposition(|file| {
+                file.as_path() != path
+                    && Some(file.as_path()) != protect
+                    && Some(file) != first_sort.as_ref()
+            }) else {
+                break;
+            };
+            // Another program may be reading an old point. It is removed next time.
+            let _ = fs::remove_file(automatic.remove(index));
+        }
     }
     Ok(path)
 }
@@ -303,7 +327,7 @@ fn read_legacy(path: &Path) -> Result<Backup, String> {
     })
 }
 
-pub fn capture(roots: &[PathBuf], storage: &Path) -> Vec<Reference> {
+pub fn capture(roots: &[PathBuf], storages: &[PathBuf]) -> Vec<Reference> {
     use std::os::windows::fs::MetadataExt;
     let mut paths = std::collections::HashSet::new();
     let entries = |folder: &Path| {
@@ -319,7 +343,7 @@ pub fn capture(roots: &[PathBuf], storage: &Path) -> Vec<Reference> {
     for root in roots {
         paths.extend(entries(root));
     }
-    for category in entries(storage) {
+    for category in storages.iter().flat_map(|storage| entries(storage)) {
         if let Ok(meta) = category.symlink_metadata() {
             if meta.file_attributes() & 0x400 != 0 {
                 continue;
@@ -351,12 +375,30 @@ pub fn capture(roots: &[PathBuf], storage: &Path) -> Vec<Reference> {
         .collect()
 }
 
-pub fn restore(backup: &Backup, directory: &Path) -> Result<Vec<String>, String> {
+/// Prepare the settings of a restore point for use. Automatic sorting would move
+/// the files that have just been returned to the desktop away again.
+pub fn restored_settings(mut settings: Settings, current: Option<&Settings>) -> Settings {
+    settings.normalize();
+    if let Some(current) = current {
+        // Files sorted since then are still found.
+        settings.remember_storages(current);
+        // An earlier restore point knows no grid. Its places must stay as they are.
+        if settings.grid.is_none() {
+            settings.grid = current.grid.clone().map(crate::grid::Grid::stopped);
+        }
+    }
+    settings.desktop_auto_sort.auto_sort_enabled = false;
+    settings
+}
+pub fn restore(
+    backup: &Backup,
+    current: &Settings,
+    directory: &Path,
+) -> Result<Vec<String>, String> {
+    let mut storages = current.clone();
+    storages.remember_storages(&backup.settings);
     let (mut skipped, restored) = restore_recorded_moves(&backup.moves);
-    let current = capture(
-        &[crate::shell::desktop()],
-        &crate::config::local_data().join("AutoSortStorage"),
-    );
+    let current = capture(&[crate::shell::desktop()], &storages.storages());
     let mut candidates: std::collections::HashMap<Identity, Vec<PathBuf>> =
         std::collections::HashMap::new();
     for reference in current {
@@ -528,6 +570,37 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn retention_never_drops_the_point_before_the_first_sort() {
+        let root = std::env::temp_dir().join(crate::model::new_id());
+        let settings = Settings::default();
+        let point = |reason: &str, number: u64| {
+            let path =
+                create_with_references(&root, &settings, reason, Vec::new(), None, Vec::new())
+                    .unwrap();
+            // Restore points are ordered by modification time.
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + number))
+                .unwrap();
+            path
+        };
+        let manual = point(MANUAL, 0);
+        let first = point(BEFORE_SORT, 1);
+        let mut newest = first.clone();
+        for number in 2..12 {
+            newest = point(BEFORE_SORT, number);
+        }
+        let kept = list(&root).unwrap();
+        // The five automatic ones and the one the user asked for.
+        assert_eq!(kept.len(), 6);
+        assert!(kept.contains(&first));
+        assert!(kept.contains(&newest));
+        assert!(kept.contains(&manual));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn retention_keeps_five_native_points_and_protects_selected_restore() {
         let root = std::env::temp_dir().join(crate::model::new_id());
         let settings = Settings::default();
@@ -547,6 +620,44 @@ mod tests {
         }
         assert!(selected.exists());
         assert_eq!(list(&root).unwrap().len(), 5);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn languages_of_both_formats_are_saved_and_restored() {
+        let root = std::env::temp_dir().join(crate::model::new_id());
+        let languages = root.join("Languages");
+        fs::create_dir_all(&languages).unwrap();
+        let files = [
+            (
+                "fr.json",
+                r#"{"format": 2, "code": "fr", "translations": {"Save": "Enregistrer"}}"#,
+            ),
+            (
+                "es.json",
+                r#"{"code": "es", "translations": {"Loc.AutoSortRuleShortcuts": "Accesos"}}"#,
+            ),
+        ];
+        for (name, content) in files {
+            fs::write(languages.join(name), content).unwrap();
+        }
+        let settings = Settings::default();
+        let point = create_with_references(
+            &root.join("Backups"),
+            &settings,
+            MANUAL,
+            Vec::new(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        fs::remove_dir_all(&languages).unwrap();
+        restore(&read(&point).unwrap(), &settings, &root).unwrap();
+        for (name, content) in files {
+            let restored = crate::locale::read(&languages.join(name)).unwrap();
+            let original: serde_json::Value = serde_json::from_str(content).unwrap();
+            assert_eq!(restored.code, original["code"].as_str().unwrap());
+            assert_eq!(restored.stored["translations"], original["translations"]);
+        }
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -571,5 +682,55 @@ mod tests {
         assert_eq!(fs::read_to_string(&from).unwrap(), "original");
         fs::remove_file(from).unwrap();
         fs::remove_dir(directory).unwrap();
+    }
+    #[test]
+    fn an_old_point_opened_by_another_program_does_not_prevent_a_new_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(crate::model::new_id());
+        let settings = Settings::default();
+        let create =
+            || create_with_references(&root, &settings, "Test", Vec::new(), None, Vec::new());
+        for _ in 0..5 {
+            create().unwrap();
+        }
+        let open: Vec<_> = list(&root)
+            .unwrap()
+            .iter()
+            .map(|path| {
+                fs::File::options()
+                    .read(true)
+                    .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+                    .open(path)
+                    .unwrap()
+            })
+            .collect();
+        let blocked = create();
+        drop(open);
+        // Whatever could not be removed is removed next time.
+        create().unwrap();
+        let left = list(&root).unwrap().len();
+        fs::remove_dir_all(root).unwrap();
+        blocked.unwrap();
+        assert_eq!(left, 5);
+    }
+    #[test]
+    fn restoring_switches_automatic_sorting_off() {
+        let mut settings = Settings::default();
+        settings.desktop_auto_sort.auto_sort_enabled = true;
+        settings.language = "de".into();
+        let restored = restored_settings(settings, None);
+        assert!(!restored.desktop_auto_sort.auto_sort_enabled);
+        assert_eq!(restored.desktop_auto_sort.rules.len(), 10);
+        assert_eq!(restored.language, "de");
+    }
+    #[test]
+    fn restoring_remembers_where_files_were_sorted_since_then() {
+        let old = Settings::default();
+        let mut current = Settings::default();
+        current.use_storage(Path::new("D:\\Cloud\\Open Desktop"));
+        let restored = restored_settings(old, Some(&current));
+        // The earlier location is in use again, the newer one stays known.
+        assert_eq!(restored.storages()[0], config::sort_storage());
+        assert_eq!(restored.storages().len(), 2);
     }
 }

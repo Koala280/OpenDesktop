@@ -9,6 +9,7 @@ mod preview;
 #[cfg(test)]
 mod tests;
 use draft::Draft;
+pub(super) use draft::PALETTES;
 
 const PROPERTY: windows_core::PCWSTR = windows_core::w!("ODDesign");
 const BODY: i32 = 801;
@@ -20,6 +21,7 @@ const PREVIEW_MODE: i32 = 813;
 const DESKTOP_PREVIEW: u16 = 814;
 const REVERT: u16 = 815;
 const REFRESH: u32 = WM_APP + 90;
+const CHOSEN: u32 = WM_APP + 91;
 
 struct State {
     draft: Draft,
@@ -246,6 +248,50 @@ fn create(
     }
 }
 
+/// Applies a choice that replaces the fields once its own message is done. The
+/// choice still uses its window after it reported the selection.
+fn chosen(hwnd: HWND, id: i32) {
+    let pointer = state(hwnd);
+    if pointer.is_null() {
+        return;
+    }
+    let parent = if id == SCOPE {
+        hwnd
+    } else {
+        control(hwnd, BODY)
+    };
+    let selected = unsafe { SendMessageW(control(parent, id), CB_GETCURSEL, 0, 0) };
+    if id == SCOPE {
+        if let Err(error) = unsafe { (*pointer).draft.switch((selected as usize).checked_sub(1)) } {
+            unsafe {
+                SendMessageW(
+                    control(hwnd, SCOPE),
+                    CB_SETCURSEL,
+                    (*pointer).draft.scope.map_or(0, |i| i + 1),
+                    0,
+                );
+            }
+            set_text(control(hwnd, FEEDBACK), &crate::locale::text(&error));
+            return;
+        }
+    } else {
+        if id == PRESET {
+            if selected <= 0 {
+                return;
+            }
+            unsafe {
+                (*pointer).draft.preset(selected as usize - 1);
+            }
+        }
+        unsafe {
+            (*pointer).dirty = true;
+        }
+    }
+    rebuild(hwnd);
+    unsafe {
+        SetFocus(control(parent, id));
+    }
+}
 fn rebuild(hwnd: HWND) {
     let pointer = state(hwnd);
     if pointer.is_null() {
@@ -254,41 +300,19 @@ fn rebuild(hwnd: HWND) {
     let data = unsafe { &mut *pointer };
     data.building = true;
     let body = control(hwnd, BODY);
+    // Creating the fields takes a moment. Until they are in place the old ones
+    // stay on the screen, not a form that is only half there.
+    let visible = unsafe { GetWindowLongPtrW(body, GWL_STYLE) as u32 & WS_VISIBLE != 0 };
     unsafe {
+        if visible {
+            SendMessageW(body, WM_SETREDRAW, 0, 0);
+        }
         let mut child = GetWindow(body, GW_CHILD);
         while !child.is_null() {
             let next = GetWindow(child, GW_HWNDNEXT);
             DestroyWindow(child);
             child = next;
         }
-        DestroyWindow(control(hwnd, SCOPE));
-        for i in 0..5 {
-            DestroyWindow(control(hwnd, 700 + i));
-        }
-    }
-    let mut scopes = vec![crate::locale::text("Global design")];
-    scopes.extend(
-        data.draft
-            .settings
-            .windows
-            .iter()
-            .map(|p| p.panel_title.clone()),
-    );
-    styled::choice(
-        hwnd,
-        "Customize",
-        SCOPE,
-        &scopes,
-        data.draft.scope.map_or(0, |i| i + 1),
-    );
-    unsafe {
-        EnableWindow(control(hwnd, SCOPE), i32::from(!data.fixed_scope));
-    }
-    for (i, title) in ["Layout", "Glass", "Colors", "Typography", "Buttons"]
-        .into_iter()
-        .enumerate()
-    {
-        button(hwnd, title, 700 + i as u16);
     }
     styled::choice(
         body,
@@ -315,10 +339,10 @@ fn rebuild(hwnd: HWND) {
                 let label = label.split(" (").next().unwrap_or(label);
                 child(body, "STATIC", label, 2000 + index as i32, 0);
                 styled::edit(body, value, id);
-                if is_color(key) || key == "font" {
+                if is_color(key) || matches!(key, "font" | "picture") {
                     button(
                         body,
-                        if key == "font" {
+                        if !is_color(key) {
                             "Choose…"
                         } else {
                             "Pick color"
@@ -358,8 +382,12 @@ fn rebuild(hwnd: HWND) {
                             control(body, id),
                             EM_SETCUEBANNER,
                             1,
-                            wide(format!("{}: {inherited}", crate::locale::text("Inherited")))
-                                .as_ptr() as isize,
+                            wide(if is_picture(key) {
+                                inherited
+                            } else {
+                                format!("{}: {inherited}", crate::locale::text("Inherited"))
+                            })
+                            .as_ptr() as isize,
                         );
                     }
                 }
@@ -371,12 +399,53 @@ fn rebuild(hwnd: HWND) {
             Input::Check(label, _) => {
                 styled::check(body, label, id, value == "1");
             }
-            Input::Action(..) => {}
+            Input::Action(..) | Input::Note(..) => {}
         }
+    }
+    unsafe {
+        DestroyWindow(control(hwnd, SCOPE));
+        for i in 0..5 {
+            DestroyWindow(control(hwnd, 700 + i));
+        }
+    }
+    let mut scopes = vec![crate::locale::text("Global design")];
+    scopes.extend(
+        data.draft
+            .settings
+            .windows
+            .iter()
+            .map(|p| p.panel_title.clone()),
+    );
+    styled::choice(
+        hwnd,
+        "Customize",
+        SCOPE,
+        &scopes,
+        data.draft.scope.map_or(0, |i| i + 1),
+    );
+    unsafe {
+        EnableWindow(control(hwnd, SCOPE), i32::from(!data.fixed_scope));
+    }
+    for (i, title) in ["Layout", "Glass", "Colors", "Typography", "Buttons"]
+        .into_iter()
+        .enumerate()
+    {
+        button(hwnd, title, 700 + i as u16);
     }
     data.building = false;
     data.offset = 0;
     layout_editor(hwnd);
+    if visible {
+        unsafe {
+            SendMessageW(body, WM_SETREDRAW, 1, 0);
+            RedrawWindow(
+                body,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
+        }
+    }
     update_preview(hwnd);
 }
 unsafe extern "system" fn slider_proc(
@@ -400,7 +469,31 @@ unsafe extern "system" fn slider_proc(
 fn is_color(key: &str) -> bool {
     matches!(key, "background" | "header" | "text" | "muted" | "accent")
 }
+fn is_picture(key: &str) -> bool {
+    key == "picture"
+        || layout_builder::PICTURE_RANGES
+            .iter()
+            .any(|(name, _)| *name == key)
+}
+/// Settings of the picture appear only where they have an effect.
+fn used(draft: &Draft, key: &str) -> bool {
+    let mode = draft.value("picture_mode").unwrap_or("0");
+    let mode = crate::model::PictureMode::from_index(mode.parse().unwrap_or(0));
+    use crate::model::PictureMode::*;
+    match key {
+        "picture" | "dim" => mode != None,
+        "zoom" => matches!(mode, Section | Tile),
+        "left" | "top" => mode == Section,
+        _ => true,
+    }
+}
 fn number_range(key: &str) -> Option<(i32, i32, i32)> {
+    if let Some((_, (min, max))) = layout_builder::PICTURE_RANGES
+        .iter()
+        .find(|(name, _)| *name == key)
+    {
+        return Some(((*min).into(), (*max).into(), 1));
+    }
     match key {
         "opacity" => Some((10, 100, 1)),
         "item_size" => Some((9, 24, 2)),
@@ -418,7 +511,13 @@ fn inherited_value(draft: &Draft, key: &str) -> String {
     }
     panel.appearance_overrides = Default::default();
     let theme = draft.settings.panel_theme(&panel);
+    let picture = crate::model::Picture::default();
     match key {
+        "picture" => crate::locale::text("No picture chosen"),
+        "dim" => picture.dim.to_string(),
+        "zoom" => picture.zoom.to_string(),
+        "left" => picture.left.to_string(),
+        "top" => picture.top.to_string(),
         "background" => theme.background_color,
         "header" => theme.header_color,
         "text" => theme.text_color,
@@ -495,7 +594,10 @@ fn layout_fields(hwnd: HWND) {
         .sum();
     let end = start + data.draft.editor.pages[data.page].fields.len();
     let row_height = if data.page == 2 { 78 } else { 88 };
-    data.extent = (end - start) as i32 * row_height + if data.page == 2 { 58 } else { 0 };
+    let rows = (start..end)
+        .filter(|index| used(&data.draft, data.draft.editor.key(*index)))
+        .count();
+    data.extent = rows as i32 * row_height + if data.page == 2 { 58 } else { 0 };
     data.offset = data.offset.clamp(0, (data.extent - height).max(0));
     unsafe {
         SetScrollInfo(
@@ -528,7 +630,7 @@ fn layout_fields(hwnd: HWND) {
         .flat_map(|p| &p.fields)
         .enumerate()
     {
-        if !(start..end).contains(&index) {
+        if !(start..end).contains(&index) || !used(&data.draft, data.draft.editor.key(index)) {
             for base in [1000, 2000, 3000, 4000, 5000] {
                 place(body, base + index as i32, None);
             }
@@ -553,7 +655,7 @@ fn layout_fields(hwnd: HWND) {
                 } else {
                     let picker = if is_color(key) {
                         56
-                    } else if key == "font" {
+                    } else if matches!(key, "font" | "picture") {
                         88
                     } else {
                         0
@@ -606,7 +708,11 @@ fn update_preview(hwnd: HWND) {
             }
             set_text(
                 control(hwnd, FEEDBACK),
-                &crate::locale::text(if unsafe { (*pointer).dirty } {
+                &crate::locale::text(if backdrop::failed(control(hwnd, PREVIEW)) {
+                    "This picture cannot be shown. The panel uses its color."
+                } else if unsafe { (*pointer).page } == 1 && glass::unavailable(theme.glass_mode) {
+                    "Transparency effects are off in Windows, so this glass shows only its color."
+                } else if unsafe { (*pointer).dirty } {
                     "Unsaved changes · preview only"
                 } else {
                     "Changes appear here before you save."
@@ -741,29 +847,9 @@ fn command(hwnd: HWND, w: WPARAM) {
     } else if id == PREVIEW_MODE && code == CBN_SELCHANGE {
         update_preview(hwnd);
         layout_editor(hwnd);
-    } else if id == SCOPE && code == CBN_SELCHANGE {
-        let selected = unsafe { SendMessageW(control(hwnd, SCOPE), CB_GETCURSEL, 0, 0) } as usize;
-        match unsafe { (*pointer).draft.switch(selected.checked_sub(1)) } {
-            Ok(()) => rebuild(hwnd),
-            Err(error) => unsafe {
-                SendMessageW(
-                    control(hwnd, SCOPE),
-                    CB_SETCURSEL,
-                    (*pointer).draft.scope.map_or(0, |i| i + 1),
-                    0,
-                );
-                set_text(control(hwnd, FEEDBACK), &crate::locale::text(&error));
-            },
-        }
-    } else if id == PRESET && code == CBN_SELCHANGE {
-        let selected =
-            unsafe { SendMessageW(control(control(hwnd, BODY), PRESET), CB_GETCURSEL, 0, 0) };
-        if selected > 0 {
-            unsafe {
-                (*pointer).draft.preset(selected as usize - 1);
-                (*pointer).dirty = true;
-            }
-            rebuild(hwnd);
+    } else if matches!(id, SCOPE | PRESET) && code == CBN_SELCHANGE {
+        unsafe {
+            PostMessageW(hwnd, CHOSEN, id as usize, 0);
         }
     } else if (700..705).contains(&id) {
         unsafe {
@@ -776,6 +862,7 @@ fn command(hwnd: HWND, w: WPARAM) {
                 InvalidateRect(control(hwnd, id), null(), 0);
             }
         }
+        update_preview(hwnd);
     } else if (3000..4000).contains(&id) {
         let index = (id - 3000) as usize;
         let key = unsafe { (*pointer).draft.editor.key(index).to_owned() };
@@ -783,6 +870,15 @@ fn command(hwnd: HWND, w: WPARAM) {
             choose_color(hwnd, index);
         } else if key == "font" {
             choose_font(hwnd, index);
+        } else if key == "picture" {
+            match shell::choose_picture(hwnd) {
+                Ok(Some(path)) => set_text(
+                    control(control(hwnd, BODY), 1000 + index as i32),
+                    &path.to_string_lossy(),
+                ),
+                Ok(None) => {}
+                Err(error) => set_text(control(hwnd, FEEDBACK), &error),
+            }
         }
     } else if (5000..6000).contains(&id) {
         set_text(control(control(hwnd, BODY), id - 4000), "");
@@ -814,10 +910,13 @@ fn command(hwnd: HWND, w: WPARAM) {
         }
         let key = unsafe { (*pointer).draft.editor.key(index).to_owned() };
         if key == "preset" {
-            rebuild(hwnd);
             unsafe {
-                SetFocus(control(control(hwnd, BODY), id));
+                PostMessageW(hwnd, CHOSEN, id as usize, 0);
             }
+            return;
+        }
+        if key == "picture_mode" {
+            layout_fields(hwnd);
         }
         if let Some((min, max, scale)) = number_range(&key) {
             let number = value.parse::<f64>().ok().or_else(|| {
@@ -964,6 +1063,10 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
         }
         REFRESH => {
             update_preview(hwnd);
+            return 0;
+        }
+        CHOSEN => {
+            chosen(hwnd, w as i32);
             return 0;
         }
         WM_COMMAND => {
@@ -1123,8 +1226,15 @@ unsafe extern "system" fn body_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             return 0;
         }
         WM_VSCROLL | WM_MOUSEWHEEL | form::SCROLL_TO | form::REVEAL_FOCUS => {
+            // The list of a choice may open before its focus is reported.
+            if message == form::REVEAL_FOCUS
+                && unsafe { SendMessageW(w as HWND, CB_GETDROPPEDSTATE, 0, 0) } != 0
+            {
+                return 0;
+            }
             let (_, height) = dimensions(hwnd);
             let data = unsafe { &mut *pointer };
+            let before = data.offset;
             if message == WM_MOUSEWHEEL {
                 data.offset +=
                     data.wheel
@@ -1165,7 +1275,11 @@ unsafe extern "system" fn body_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
                     _ => data.offset,
                 };
             }
-            layout_fields(parent);
+            data.offset = data.offset.clamp(0, (data.extent - height).max(0));
+            // Placing a choice again closes its list.
+            if data.offset != before {
+                layout_fields(parent);
+            }
             return 0;
         }
         WM_NOTIFY => {

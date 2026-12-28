@@ -26,14 +26,14 @@ What it checks:
 ## 2) Build release artifacts
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.3.1
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.4.0
 ```
 
 Outputs:
 
 - `artifacts\publish\win-x64\` -> published app folder
-- `artifacts\OpenDesktop-2.3.1-win-x64-portable.zip` -> portable package
-- `artifacts\installer\OpenDesktop-Setup-2.3.1.exe` -> installer (if Inno Setup is installed)
+- `artifacts\OpenDesktop-2.4.0-win-x64-portable.zip` -> portable package
+- `artifacts\installer\OpenDesktop-Setup-2.4.0.exe` -> installer (if Inno Setup is installed)
 - `artifacts\SHA256SUMS.txt` -> SHA256 hashes of release files
 - `artifacts\release-manifest.json` -> build metadata
 
@@ -42,7 +42,7 @@ Outputs:
 ```powershell
 $env:OPEN_DESKTOP_SIGN_CERT_PASSWORD = "your-password"
 powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 `
-  -Version 2.3.1 `
+  -Version 2.4.0 `
   -SignArtifacts `
   -CertificatePath "C:\certs\open-desktop.pfx"
 ```
@@ -62,14 +62,14 @@ Omitting `-Version` uses the `open-desktop` Cargo package version. The GitHub wo
 Only portable output:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.3.1 -SkipInstaller
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.4.0 -SkipInstaller
 ```
 
 Different architecture:
 
 ```powershell
 rustup target add aarch64-pc-windows-msvc
-powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.3.1 -RuntimeIdentifier win-arm64 -SkipInstaller
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.4.0 -RuntimeIdentifier win-arm64 -SkipInstaller
 ```
 
 ## 5) GitHub release (automated)
@@ -120,7 +120,7 @@ The Inno Setup AppId and instance mutex remain unchanged. Setup reuses the regis
 
 ## Windows startup behavior
 
-The native "Start with Windows" option registers `Open Desktop Startup` in Windows Task Scheduler. It updates an existing `DesktopPlus Startup` task in place to avoid duplicate launches. It starts the current executable with `--startup` for the current interactive user, with no trigger delay, idle/network requirement, battery restriction or execution time limit. It runs without elevation at normal process priority. Registration removes the former `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\DesktopPlus` entry only after the task is registered successfully. Disabling startup removes both registrations. Explorer's tray can appear later; the app retries attaching its icon without changing the saved close behavior.
+The native "Start with Windows" option registers `Open Desktop Startup` in Windows Task Scheduler. It updates the existing legacy task in place to avoid duplicate launches. It starts the current executable with `--startup` for the current interactive user, with no trigger delay, idle/network requirement, battery restriction or execution time limit. It runs without elevation at normal process priority. Registration removes the former per-user Run entry only after the task is registered successfully. Disabling startup removes both registrations. Explorer's tray can appear later; the app retries attaching its icon without changing the saved close behavior.
 
 The installer reads native settings first, then legacy settings, and configures the task using `OpenDesktop.exe --configure-startup enable|disable`. This command does not open windows or change saved settings. Installation updates the executable path; uninstall removes the task before deleting the executable. Portable builds register their own path when "Start with Windows" is enabled; toggle it off and on to migrate an existing portable registration. The trigger runs at user logon, not before authentication, and cannot guarantee ordering ahead of every other program.
 
@@ -131,13 +131,13 @@ Interactive uninstall supports native JSON restore points and legacy ZIP backups
 Build and validate the native release with the code checks in preflight, then run the migration as the Windows user who owns the existing installation. If the visible interface changed, visually check only the affected area; a full GUI suite still requires an explicit request.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.3.1
+powershell -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -Version 2.4.0
 powershell -ExecutionPolicy Bypass -File .\scripts\install-native.ps1 `
-  -Installer .\artifacts\installer\OpenDesktop-Setup-2.3.1.exe `
+  -Installer .\artifacts\installer\OpenDesktop-Setup-2.4.0.exe `
   -Executable .\artifacts\publish\win-x64\OpenDesktop.exe
 ```
 
-This explicitly replaces the standard per-user installation in `%LOCALAPPDATA%\Programs\DesktopPlus`, preserving existing native settings in preference to legacy settings. It backs up both configurations and the old scheduled task to `%LOCALAPPDATA%\DesktopPlus\MigrationBackups`, stops the installed application, removes the old task, runs the old uninstaller, and installs the native release. Custom language files are copied to native storage if needed. It enables Windows startup, archives the former active WPF settings file, and starts the native executable with `--startup`.
+This explicitly replaces the standard per-user installation identified by [the migration script](scripts/install-native.ps1), preserving existing native settings in preference to legacy settings. It backs up both configurations and the old scheduled task to the local `MigrationBackups` folder, stops the installed application, removes the old task, runs the old uninstaller, and installs the native release. Custom language files are copied to native storage if needed. It enables Windows startup, archives the former active WPF settings file, and starts the native executable with `--startup`.
 
 The script verifies that the installed executable matches the tested release, has no CLR header or legacy runtime imports, starts successfully without loaded WPF/CLR modules, and has an enabled `Open Desktop Startup` task targeting the native executable with no trigger delay and no duplicate Run-key entry. Installation logs and `migration-report.json` are stored beside the configuration backup. A failed step stops with an error; the backup is retained for recovery. Other installation locations must be handled separately.
 

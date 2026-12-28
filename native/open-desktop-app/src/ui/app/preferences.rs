@@ -4,15 +4,20 @@ use form::Input;
 const OPEN_SETTINGS_FOLDER: u16 = 3;
 const IMPORT_LANGUAGE: u16 = 4;
 const CHECK_UPDATES: u16 = 5;
+const OTHER_VERSION: u16 = 6;
+const EXPORT_LANGUAGE: u16 = 7;
 
 #[cfg(test)]
 #[path = "preferences_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 fn validate(command: u16, values: &[String]) -> Result<(), String> {
     match command {
         SHORTCUTS if values.iter().any(|value| hotkey(value).is_none()) => {
             return Err("Use a shortcut such as Ctrl + Alt + H.".into());
+        }
+        ARRANGE => {
+            arrange::read(values, Grid::default())?;
         }
         _ => {}
     }
@@ -41,13 +46,14 @@ impl App {
         }
         Ok(())
     }
-    fn save_design(&mut self, draft: Settings) {
+    pub(super) fn save_design(&mut self, draft: Settings) {
         self.settings.appearance = draft.appearance;
         for panel in &mut self.settings.windows {
             if let Some(updated) = draft.windows.iter().find(|p| p.panel_id == panel.panel_id) {
                 panel.header_style = updated.header_style;
                 panel.appearance_overrides = updated.appearance_overrides.clone();
                 panel.preset_name = updated.preset_name.clone();
+                panel.picture = updated.picture.clone();
                 layout_builder::copy_legacy(panel, updated);
             }
         }
@@ -55,10 +61,53 @@ impl App {
         for hwnd in self.windows.keys().copied().collect::<Vec<_>>() {
             self.refresh(hwnd);
         }
+        self.keep_pictures();
         self.changed();
+    }
+    /// Copies chosen pictures into the program's data. The original can be moved
+    /// afterwards, for example by sorting the desktop.
+    fn keep_pictures(&self) {
+        let folder = self.store.data.join("Pictures");
+        let mut asked = Vec::new();
+        for panel in &self.settings.windows {
+            if let Some(picture) = panel.picture.as_ref().filter(|p| p.shown()) {
+                let path = PathBuf::from(&picture.path);
+                if !path.starts_with(&folder) && !asked.contains(&path) {
+                    backdrop::keep(self.main, path.clone(), folder.clone());
+                    asked.push(path);
+                }
+            }
+        }
+    }
+    pub(super) fn pictures_kept(&mut self) {
+        let mut changed = false;
+        for (from, to) in backdrop::kept() {
+            for panel in &mut self.settings.windows {
+                if let Some(picture) = &mut panel.picture {
+                    if Path::new(&picture.path) == from {
+                        picture.path = to.to_string_lossy().into_owned();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            for (hwnd, window) in &self.windows {
+                if let Some(panel) = self
+                    .settings
+                    .windows
+                    .iter()
+                    .find(|panel| panel.panel_id == window.id)
+                {
+                    backdrop::set(*hwnd as _, panel.picture.as_ref());
+                }
+            }
+            self.changed();
+        }
     }
 
     pub(super) fn open_preference(&mut self, command: u16) -> Result<(), String> {
+        self.leave_guides();
         if command == AUTO_SORT {
             let page = control(self.main, dashboard::form_id(AUTO_SORT));
             if page.is_null() {
@@ -114,10 +163,17 @@ impl App {
                                 "Automatically install updates".into(),
                                 self.settings.auto_check_updates,
                             ),
+                            Input::Check(
+                                "Double-click on the empty desktop folds opened panels".into(),
+                                self.settings.fold_on_desktop_double_click,
+                            ),
                             Input::Action("Check for updates now".into(), CHECK_UPDATES),
-                            Input::Action("Import language JSON…".into(), IMPORT_LANGUAGE),
+                            Input::Action("Use another version…".into(), OTHER_VERSION),
+                            Input::Action("Import language file…".into(), IMPORT_LANGUAGE),
+                            Input::Action("Export language file…".into(), EXPORT_LANGUAGE),
                             Input::Action("Open settings folder".into(), OPEN_SETTINGS_FOLDER),
-                            Input::Action("Project / help".into(), HELP),
+                            Input::Action("Show introduction".into(), INTRODUCTION),
+                            Input::Action("Open assistant".into(), ASSISTANT),
                             Input::Action("Exit Open Desktop".into(), EXIT),
                         ],
                     )
@@ -127,20 +183,29 @@ impl App {
                     vec![
                         Input::Text(
                             "Show / hide panels".into(),
-                            self.settings.global_shortcuts.hide_panels_hotkey.clone(),
+                            shown_shortcut(&self.settings.global_shortcuts.hide_panels_hotkey),
                         ),
                         Input::Text(
                             "Bring panels forward temporarily".into(),
-                            self.settings
-                                .global_shortcuts
-                                .foreground_panels_hotkey
-                                .clone(),
+                            shown_shortcut(
+                                &self.settings.global_shortcuts.foreground_panels_hotkey,
+                            ),
                         ),
                     ],
                 ),
+                HELP => ("Help and about", help::fields()),
+                ARRANGE => (
+                    "Arrange panels",
+                    arrange::fields(self.settings.grid.as_ref().unwrap_or(&Grid::default())),
+                ),
                 _ => return Ok(()),
             };
-            form::embed(self.main, command, title, fields, move |values| {
+            let accept = if command == ARRANGE {
+                "Arrange"
+            } else {
+                "Save"
+            };
+            form::embed(self.main, command, title, fields, accept, move |values| {
                 validate(command, values)
             })?;
         }
@@ -153,6 +218,10 @@ impl App {
             };
             form::status(control(self.main, dashboard::form_id(GENERAL)), &status);
         }
+        if command == ARRANGE {
+            let page = control(self.main, dashboard::form_id(ARRANGE));
+            form::status(page, self.grid_status());
+        }
         Ok(())
     }
 
@@ -162,7 +231,11 @@ impl App {
         answer: form::Answer,
     ) -> Result<(), String> {
         if let Some(action) = answer.action {
-            return self.preference_action(action);
+            return if command == HELP {
+                self.help_action(action)
+            } else {
+                self.preference_action(action)
+            };
         }
         if command == THEMES {
             let draft = design::saved(control(self.main, dashboard::form_id(THEMES)))?;
@@ -171,6 +244,9 @@ impl App {
         }
         let values = answer.values;
         validate(command, &values)?;
+        if command == ARRANGE {
+            return self.arrange_from_page(&values);
+        }
         match command {
             GENERAL => {
                 let startup = values[1] == "1";
@@ -191,11 +267,13 @@ impl App {
                     self.settings.auto_check_updates = auto_updates;
                     self.configure_updates();
                 }
+                self.settings.fold_on_desktop_double_click = values[4] == "1";
                 self.relabel();
             }
             SHORTCUTS => {
-                self.settings.global_shortcuts.hide_panels_hotkey = values[0].clone();
-                self.settings.global_shortcuts.foreground_panels_hotkey = values[1].clone();
+                let shortcuts = &mut self.settings.global_shortcuts;
+                shortcuts.hide_panels_hotkey = saved_shortcut(&values[0]);
+                shortcuts.foreground_panels_hotkey = saved_shortcut(&values[1]);
                 self.register_hotkeys();
             }
             _ => return Ok(()),
@@ -208,6 +286,7 @@ impl App {
     fn preference_action(&mut self, action: u16) -> Result<(), String> {
         match action {
             CHECK_UPDATES => self.check_updates(true)?,
+            OTHER_VERSION => self.other_version()?,
             OPEN_SETTINGS_FOLDER => {
                 if let Some(parent) = self.store.path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -216,32 +295,10 @@ impl App {
             }
             IMPORT_LANGUAGE => {
                 if let Some(path) = shell::choose_path(self.main, false)? {
-                    let (code, name, translations) = crate::locale::read(&path)?;
-                    if matches!(code.as_str(), "en" | "de" | "lv") {
-                        return Err("Built-in language codes cannot be replaced.".into());
-                    }
-                    crate::config::atomic_write(&self.store.data.join("Languages").join(format!("{code}.json")), &serde_json::to_vec_pretty(&serde_json::json!({"code":code,"name":name,"translations":translations})).unwrap()).map_err(|e| e.to_string())?;
-                    self.settings.language = code;
-                    self.preference_languages =
-                        crate::locale::languages(&self.store.data.join("Languages"));
-                    let selected = self
-                        .preference_languages
-                        .iter()
-                        .position(|(code, _)| code == &self.settings.language)
-                        .unwrap_or(0);
-                    form::choices(
-                        control(self.main, dashboard::form_id(GENERAL)),
-                        0,
-                        self.preference_languages
-                            .iter()
-                            .map(|(_, name)| name.clone())
-                            .collect(),
-                        selected,
-                    );
-                    self.relabel();
-                    self.changed();
+                    self.import_language(&path)?;
                 }
             }
+            EXPORT_LANGUAGE => self.export_language()?,
             command => self.command(self.main as usize, command)?,
         }
         Ok(())

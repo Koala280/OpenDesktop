@@ -46,7 +46,7 @@ artifacts/
 /build/
 /out/
 TestResults/
-DesktopPlus.Tests/
+!/native/open-desktop-app/src/picture/turned.jpg
 .dotnet/
 .dotnet-cli/
 .vs/

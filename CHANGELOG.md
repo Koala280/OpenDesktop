@@ -4,7 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [2.3.1] - Unreleased
+## [2.4.0] - Unreleased
+
+### Added
+
+- Arrange panels in a grid, snap to edges and make room when a docked panel expands. Configure click and hover behavior, panel backgrounds and language exports.
+- Use the assistant for setup and sorting. Keep the first pre-sort restore point, recover damaged settings and retry busy files. Return managed desktop items on uninstall.
+- Verify release packages from Koala280/OpenDesktop, retain previous versions locally and restore the program and settings after a failed launch.
+- Integrate MIT-licensed work by MadGapun from [commit a7dc848](https://github.com/MadGapun/OpenDesktop/commit/a7dc8481d1f1991af6e3813129d2e1a7bac005ed), based on 2.3.0. Open Desktop retains its own distribution, support and update endpoints.
 
 ### Changed
 
@@ -164,7 +171,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Interactive uninstalls offer to restore an available backup before removing DesktopPlus, with backup selection and a safety backup. Recovery preserves installer files, does not restart the app, and retains backup archives.
+- Interactive uninstalls offer to restore an available backup before removing Open Desktop, with backup selection and a safety backup. Recovery preserves installer files, does not restart the app, and retains backup archives.
 
 ## [1.6.5] - 2026-10-01
 
@@ -188,7 +195,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Restoring files and folders from the DesktopPlus recycle-bin panel through drag-and-drop or the clipboard now preserves their original names instead of exposing Windows' internal `$R...` names.
+- Restoring files and folders from the Open Desktop recycle-bin panel through drag-and-drop or the clipboard now preserves their original names instead of exposing Windows' internal `$R...` names.
 
 ## [1.6.2] - 2026-07-26
 
@@ -208,7 +215,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - A dedicated Backups tab now lists restore points with their type, reason, contents, date, and size, and supports creating, restoring, deleting, refreshing, and opening the backup folder.
-- DesktopPlus now creates automatic restore points before auto-sort, updates, layout application, panel or layout deletion, auto-sort rule resets, and backup restoration.
+- Open Desktop now creates automatic restore points before auto-sort, updates, layout application, panel or layout deletion, auto-sort rule resets, and backup restoration.
 - Auto-sort restore points preserve the exact affected desktop files and folders so they can be returned to their original locations.
 - Added unit-test coverage for the bounded folder-list cache and backup metadata display.
 
@@ -296,7 +303,7 @@ All notable changes to this project will be documented in this file.
 
 - Panel search adapts to narrow headers by switching to a compact search button instead of forcing an inline search field.
 - Desktop auto-sort now reuses matching folder-backed targets more reliably and can promote legacy list targets to folder targets when the destination already exists.
-- `Start with Windows` now prefers a per-user scheduled task (`DesktopPlus Startup`) and falls back to the `Run` registry key only when Task Scheduler registration is unavailable.
+- `Start with Windows` now prefers a per-user scheduled task and falls back to the `Run` registry key only when Task Scheduler registration is unavailable.
 
 ### Fixed
 
@@ -378,7 +385,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Added single-instance startup protection to prevent duplicate DesktopPlus tray instances.
+- Added single-instance startup protection to prevent duplicate Open Desktop tray instances.
 - Improved startup panel restoration reliability after update relaunches by adding a guarded restore fallback path.
 
 ## [1.0.27] - 2026-03-05
@@ -406,7 +413,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Post-update relaunch now waits for the source DesktopPlus process to exit before starting the new process, preventing duplicate app windows after update.
+- Post-update relaunch now waits for the source Open Desktop process to exit before starting the new process, preventing duplicate app windows after update.
 
 ## [1.0.23] - 2026-03-05
 
@@ -422,7 +429,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Post-update relaunch now starts DesktopPlus with `--startup`, so the main window launches minimized/hidden as expected.
+- Post-update relaunch now starts Open Desktop with `--startup`, so the main window launches minimized/hidden as expected.
 - Removed silent installer `/CLOSEAPPLICATIONS` usage in the app-driven update flow to avoid panel windows being persisted as hidden during update shutdown.
 
 ## [1.0.21] - 2026-03-04
@@ -437,7 +444,7 @@ All notable changes to this project will be documented in this file.
 
 - Layout default behavior synchronization now also updates matching tab-level behavior settings (saved and open panels) instead of only panel-level values.
 - Automatic background update checks now run continuously at a short fixed interval for testing purposes.
-- Start-with-Windows registration from development builds now prefers the installed DesktopPlus executable path, preventing accidental autostart links to the dev binary.
+- Start-with-Windows registration from development builds now prefers the installed Open Desktop executable path, preventing accidental autostart links to the dev binary.
 
 ### Added
 
@@ -554,14 +561,14 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- Installer default target directory now uses `%ProgramFiles%\DesktopPlus` instead of `%LOCALAPPDATA%\Programs\DesktopPlus`.
+- Installer default target directory moved from the local user programs folder to Program Files.
 - Installer now requests administrator rights so installations into `Program Files` succeed reliably.
 
 ## [1.0.10] - 2026-03-03
 
 ### Changed
 
-- Panel-to-panel drag and drop now always uses move semantics for internal DesktopPlus transfers.
+- Panel-to-panel drag and drop now always uses move semantics for internal Open Desktop transfers.
 - Removing entries from a panel no longer prompts for confirmation when the action is panel-only.
 
 ### Fixed
@@ -603,7 +610,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- Installer now restores Windows autostart based on `%APPDATA%\DesktopPlus_Settings.json` (`StartWithWindows`) so upgrades recover the setting even if the `Run` key was already missing.
+- Installer now restores Windows autostart based on the former roaming settings file (`StartWithWindows`) so upgrades recover the setting even if the `Run` key was already missing.
 - Installer clears stale `StartupApproved` disable state when it re-registers autostart during upgrade.
 
 ## [1.0.5] - 2026-03-01

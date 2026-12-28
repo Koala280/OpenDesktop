@@ -53,7 +53,7 @@ The native controls change the visual design. Decorative WPF preset effects and 
 
 ### Upgrading to Open Desktop
 
-Open Desktop continues the same project and installation. Your panels, settings, backups, language files and sorted desktop files stay in place. Keep the existing data folders listed below, even when their names still say `DesktopPlus`.
+Open Desktop continues the same project and installation. Your panels, settings, backups, language files and sorted desktop files stay in place. Keep existing data folders in place, including those created before the rename.
 
 - **Installed copies** — Exit the app from the tray and run Open Desktop Setup to refresh the Start menu, shortcuts and Windows uninstall entry. Setup reuses the registered directory and executable path. New installations use `OpenDesktop.exe`.
 - **Portable copies** — Exit the app and replace the old executable with the one from the OpenDesktop ZIP. Keep your existing filename if a shortcut or startup task points to it.
@@ -63,7 +63,49 @@ Open Desktop continues the same project and installation. Your panels, settings,
 
 General includes **Automatically install updates** and **Check for updates now**. The automatic setting is imported from WPF; new configurations default to off. When enabled, release builds check GitHub one minute after startup and every six hours, retrying failed checks after 15 minutes. Downloads run in the background. A prepared automatic update is installed at the next application start; a manual check offers immediate installation and restart. Disabling automatic updates cancels the prepared automatic installation. Debug and smoke-test builds do not run the updater.
 
-Updates require a newer stable release with a matching Rust/Win32 release manifest, architecture-specific portable ZIP and `SHA256SUMS.txt`. Downloads use Windows HTTPS/proxy support and checksum verification. The updater replaces only the running executable at its existing path, for both installed and portable copies, after saving settings and waiting for the running application to exit. It keeps the previous executable beside the app and a settings snapshot under the native data directory's `Updates` folder, restores the previous executable if relaunch cannot be started, and records the outcome in `Updates/last-result.txt`. The installation directory must be writable. Installer registration metadata changes only when running the installer; releases that need additional installation changes should use the installer.
+Updates require a newer stable release with a matching Rust/Win32 release manifest, architecture-specific portable ZIP and `SHA256SUMS.txt`. Downloads use Windows HTTPS/proxy support and checksum verification. The updater replaces only the running executable at its existing path, for both installed and portable copies, after saving settings and waiting for the running application to exit. It keeps the previous executable beside the app and a settings snapshot under the native data directory's `Updates/Koala280-OpenDesktop` folder, restores the previous executable and settings if the new version fails at launch, and records the outcome in `Updates/Koala280-OpenDesktop/last-result.txt`. The installation directory must be writable. Installer registration metadata changes only when running the installer; releases that need additional installation changes should use the installer.
+
+## Kurzanleitung
+
+<a id="Erste-Schritte"></a>
+### Erste Schritte
+
+Lege in der Übersicht ein Ordnerpanel oder eine Liste an. Ein Ordnerpanel zeigt den Inhalt eines Ordners. Eine Liste sammelt Verweise. Beim Ziehen vom Desktop können Dateien in den verwalteten Speicher verschoben werden. Probiere das zuerst mit einer Kopie aus.
+
+<a id="Panels"></a>
+### Panels
+
+Unter **Ausrichten** ordnest du Panels im Raster an. Beim Ziehen können sie an Bildschirmrändern und anderen Panels einrasten. Öffnet sich ein angedocktes Panel, können darunterliegende Panels Platz machen. In den Paneleinstellungen legst du fest, wie die Titelleiste auf Klick und Mauszeiger reagiert.
+
+<a id="Dateien"></a>
+### Dateien
+
+Über die Suche findest du auch Dateien in Unterordnern. Beim Entfernen eines vom Desktop übernommenen Listeneintrags versucht die App, die Datei wieder auf den Desktop zu legen.
+
+<a id="Assistent"></a>
+### Assistent
+
+Wähle ein Ziel und beantworte die Fragen. Prüfe die Zusammenfassung, bevor du die Änderungen anwendest.
+
+<a id="Sortierregeln"></a>
+### Sortierregeln
+
+Prüfe eine Regel mit einem Beispielnamen, bevor du sortierst. Die Sicherung vor der ersten Sortierung bleibt erhalten. Die Umgebungsvariable `OPEN_DESKTOP_PAUSE_AUTO_SORT` pausiert die automatische Sortierung für den gestarteten Prozess, ohne die gespeicherte Auswahl zu ändern.
+
+<a id="Allgemein"></a>
+### Allgemein
+
+Hier wählst du die Sprache, exportierst Übersetzungen und prüfst auf Updates. Ab 2.4.0 findest du kompatible Versionen und lokale Sicherungen über die Versionsauswahl.
+
+<a id="Aussehen"></a>
+### Aussehen
+
+Passe Farben und Schrift an. Für einzelne Panels kannst du in den Paneleinstellungen einen eigenen Hintergrund auswählen.
+
+<a id="Tastenkürzel"></a>
+### Tastenkürzel
+
+Lege in den Einstellungen die Tastenkombinationen fest. Mit F1 öffnest du die Hilfe zum aktuellen Bereich.
 
 ## Efficiency
 
@@ -75,15 +117,9 @@ These design choices reduce overhead. They are not a guarantee of a particular s
 
 ## Settings and recovery
 
-On first normal launch, the application imports `%APPDATA%\DesktopPlus_Settings.json` if no native settings exist. The legacy file is left untouched and its original contents are copied into the native data directory.
+On first normal launch, Open Desktop imports the former roaming settings file if no native settings exist. The original stays in place. Open **General → Open settings folder** to locate the active profile. Keep the corresponding local application data directory with its native caches, languages, restore points and sorted files. The [storage definitions](native/open-desktop-app/src/config.rs) document the exact paths used for upgrades.
 
-| Data | Location |
-| --- | --- |
-| Native settings | `%APPDATA%\DesktopPlus\Native\settings.json` |
-| Caches, languages and restore points | `%LOCALAPPDATA%\DesktopPlus\Native\` |
-| Sorted desktop files | `%LOCALAPPDATA%\DesktopPlus\AutoSortStorage\` |
-
-Restore points store configuration, custom languages and file identities/locations; **they do not copy file contents or recover deleted files**. Recovery never overwrites an occupied destination. Failed or ambiguous moves are reported. Five native restore points are retained; legacy backups remain available.
+Restore points store configuration, custom languages and file identities/locations; **they do not copy file contents or recover deleted files**. Recovery never overwrites an occupied destination. Failed or ambiguous moves are reported. The first pre-sort snapshot is protected when older restore points are pruned. Legacy backups remain available.
 
 The repository contains only the Rust application and core. The former C#/WPF application is available in Git history and the v1.x tags; importing its settings and restore archives remains supported.
 

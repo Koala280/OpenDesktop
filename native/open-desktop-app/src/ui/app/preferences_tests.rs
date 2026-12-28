@@ -1,8 +1,8 @@
 use super::*;
 
-struct Workspace(App);
+pub(in crate::ui::app) struct Workspace(pub(in crate::ui::app) App);
 impl Workspace {
-    fn new() -> Self {
+    pub(in crate::ui::app) fn new() -> Self {
         let directory =
             std::env::temp_dir().join(format!("open-desktop-tabs-{}", crate::model::new_id()));
         let store = Store::new(Some(directory.join("settings.json")));
@@ -51,6 +51,7 @@ impl Workspace {
                 settings,
                 preference_languages: Vec::new(),
                 updater: crate::update::Updater::default(),
+                desktop_clicks: desktop_clicks::Clicks::default(),
                 windows: HashMap::new(),
                 worker,
                 hidden: false,
@@ -62,6 +63,9 @@ impl Workspace {
                 started: Instant::now(),
                 sorting: false,
                 smoke_errors: Vec::new(),
+                settling: Default::default(),
+                displays_changing: false,
+                kept_items: HashSet::new(),
             })
         }
     }
@@ -80,7 +84,7 @@ impl Workspace {
         }
         self.events();
     }
-    fn events(&mut self) {
+    pub(in crate::ui::app) fn events(&mut self) {
         loop {
             let event = EVENTS.with(|events| events.borrow_mut().pop_front());
             let Some(event) = event else { break };
@@ -101,6 +105,8 @@ impl Drop for Workspace {
 #[test]
 fn tabs_keep_drafts_and_save_or_cancel_only_their_own_values() {
     let mut workspace = Workspace::new();
+    // An empty overview would show the introduction instead.
+    workspace.0.introduction_finished();
     workspace.0.open_preference(THEMES).unwrap();
     set_text(workspace.field(THEMES, 0), "invalid");
     workspace.click(THEMES, IDOK);
@@ -144,6 +150,26 @@ fn tabs_keep_drafts_and_save_or_cancel_only_their_own_values() {
         .command(workspace.0.main as usize, OVERVIEW)
         .unwrap();
     assert_eq!(dashboard::active(workspace.0.main), OVERVIEW);
+}
+
+#[test]
+fn shortcuts_follow_the_language_on_the_page_but_not_in_the_settings() {
+    let mut workspace = Workspace::new();
+    workspace.0.settings.language = "de".into();
+    workspace.0.relabel();
+    workspace.0.open_preference(SHORTCUTS).unwrap();
+    assert_eq!(text(workspace.field(SHORTCUTS, 0)), "Strg + Alt + H");
+    set_text(workspace.field(SHORTCUTS, 0), "Strg + Alt + J");
+    workspace.click(SHORTCUTS, IDOK);
+    let shortcuts = &workspace.0.settings.global_shortcuts;
+    assert_eq!(shortcuts.hide_panels_hotkey, "Ctrl + Alt + J");
+    assert_eq!(shortcuts.foreground_panels_hotkey, "Ctrl + Alt + F");
+    // Changing the language also keeps what is not saved yet.
+    set_text(workspace.field(SHORTCUTS, 1), "Strg + Alt + K");
+    workspace.0.settings.language = "en".into();
+    workspace.0.relabel();
+    assert_eq!(text(workspace.field(SHORTCUTS, 0)), "Ctrl + Alt + J");
+    assert_eq!(text(workspace.field(SHORTCUTS, 1)), "Ctrl + Alt + K");
 }
 
 #[test]
@@ -756,10 +782,15 @@ fn preview_layout_builder_and_glass() {
 }
 
 unsafe fn capture_preview(hwnd: HWND, path: &std::path::Path) {
+    let mut area = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut area);
+        capture_area(area, path);
+    }
+}
+pub(in crate::ui::app) unsafe fn capture_area(area: RECT, path: &std::path::Path) {
     unsafe {
         windows_sys::Win32::Graphics::Dwm::DwmFlush();
-        let mut area = RECT::default();
-        GetWindowRect(hwnd, &mut area);
         let width = area.right - area.left;
         let height = area.bottom - area.top;
         let dc = GetDC(null_mut());

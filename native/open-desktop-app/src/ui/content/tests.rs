@@ -55,6 +55,7 @@ impl Panel {
                         tab_count: 2,
                         kind: "Folder".into(),
                         loaded: false,
+                        failed: false,
                         searching: false,
                         search_open: false,
                         options: Default::default(),
@@ -1123,5 +1124,128 @@ fn tab_switch_paints_complete_frames_without_reinterpreting_old_photos() {
         SelectObject(dc, previous);
         DeleteObject(bitmap);
         DeleteDC(dc);
+    }
+}
+
+#[test]
+fn the_whole_visible_name_selects_the_icon() {
+    let panel = Panel::new();
+    panel.populate(&Tab {
+        folder_path: "C:\\icons".into(),
+        ..Tab::default()
+    });
+    let mut names = vec![
+        "Quarterly customer reports of the whole year 2026 and before".to_owned(),
+        "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h".to_owned(),
+        "Rechnungsübersicht_Quartal_2026_final".to_owned(),
+    ];
+    // Lengths around the points where a name breaks into another line.
+    names.extend((3..30).map(|length| format!("Plan {}", "i".repeat(length))));
+    names.extend((3..14).map(|length| format!("Plan {}", "m".repeat(length))));
+    let mut missed = Vec::new();
+    // Arial needs less height for a line, so more lines fit below an icon.
+    for (family, size) in [("Segoe UI", 14.0), ("Segoe UI", 9.0), ("Arial", 14.0)] {
+        for zoom in [0.75, 1.0, 1.5, 2.0] {
+            chrome::release(panel.hwnd);
+            PALETTE.with(|palette| {
+                let mut palette = palette.borrow_mut();
+                palette.family = family.into();
+                palette.size = size;
+            });
+            for name in &names {
+                VIEWS.with(|views| {
+                    let mut views = views.borrow_mut();
+                    let view = views.get_mut(&(panel.hwnd as usize)).unwrap();
+                    let mut rows = view.rows.as_ref().clone();
+                    rows[0].name = name.encode_utf16().collect();
+                    view.rows = Arc::new(rows);
+                    view.zoom = zoom;
+                });
+                // Lets the native list measure the new name.
+                panel.mode("details");
+                panel.mode("icons");
+                if let Some(miss) = unsafe { missed_name(&panel, name) } {
+                    missed.push(format!("{family} {size}, zoom {zoom}, {name}: {miss}"));
+                }
+            }
+        }
+    }
+    PALETTE.with(|palette| *palette.borrow_mut() = Palette::new(&Theme::default()));
+    assert!(missed.is_empty(), "{missed:#?}");
+}
+/// Draws the name of the first item and tries every visible line of pixels.
+unsafe fn missed_name(panel: &Panel, name: &str) -> Option<String> {
+    unsafe {
+        SendMessageW(panel.list, LVM_ENSUREVISIBLE, 0, 0);
+        let rect = |part: u32| {
+            let mut rect = RECT {
+                left: part as i32,
+                ..Default::default()
+            };
+            SendMessageW(
+                panel.list,
+                LVM_GETITEMRECT,
+                0,
+                &mut rect as *mut RECT as isize,
+            );
+            rect
+        };
+        let mut cell = rect(LVIR_BOUNDS);
+        let (width, height) = images::cell(panel.hwnd);
+        cell.bottom = cell.top + height;
+        let label = chrome::icon_label(panel.hwnd, &cell, width);
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: label.right - label.left,
+            bottom: label.bottom - label.top,
+        };
+        let screen = GetDC(panel.list);
+        let dc = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, area.right, area.bottom);
+        let old = SelectObject(dc, bitmap as _);
+        PatBlt(dc, 0, 0, area.right, area.bottom, BLACKNESS);
+        chrome::label(
+            dc,
+            name,
+            area,
+            chrome::font(panel.hwnd, 5),
+            0xffffff,
+            DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS,
+        );
+        let drawn: Vec<_> = (0..area.bottom)
+            .filter(|y| (0..area.right).any(|x| GetPixel(dc, x, *y) != 0))
+            .map(|y| y + label.top)
+            .collect();
+        SelectObject(dc, old);
+        DeleteObject(bitmap as _);
+        DeleteDC(dc);
+        ReleaseDC(panel.list, screen);
+        assert!(!drawn.is_empty(), "{name} is not drawn");
+        let missed: Vec<_> = drawn
+            .iter()
+            .filter(|y| {
+                let mut hit = LVHITTESTINFO {
+                    pt: POINT {
+                        x: cell.left + width / 2,
+                        y: **y,
+                    },
+                    ..std::mem::zeroed()
+                };
+                SendMessageW(panel.list, LVM_HITTEST, 0, &mut hit as *mut _ as isize) != 0
+            })
+            .collect();
+        let native = rect(LVIR_LABEL);
+        (!missed.is_empty()).then(|| {
+            format!(
+                "drawn from {} to {}, native from {} to {}, width {} and {}",
+                drawn[0],
+                drawn[drawn.len() - 1],
+                native.top,
+                native.bottom,
+                area.right,
+                native.right - native.left,
+            )
+        })
     }
 }

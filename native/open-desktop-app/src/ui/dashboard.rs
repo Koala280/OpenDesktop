@@ -21,14 +21,19 @@ pub const NAVIGATION: &[(u16, &str)] = &[
     (GENERAL, "General"),
     (THEMES, "Appearance"),
     (SHORTCUTS, "Keyboard shortcuts"),
+    (ASSISTANT, "Assistant"),
+    (HELP, "Help and about"),
 ];
-pub const PREFERENCES: &[u16] = &[AUTO_SORT, GENERAL, THEMES, SHORTCUTS];
+/// Opens the page for the grid. The navigation has no room for another entry.
+pub const ARRANGE_BUTTON: (u16, &str) = (ARRANGE, "Arrange panels");
+pub const PREFERENCES: &[u16] = &[AUTO_SORT, GENERAL, THEMES, SHORTCUTS, HELP, ARRANGE];
 pub fn create(hwnd: HWND) {
     titlebar::create(hwnd);
     child(hwnd, "STATIC", "Your workspace", TITLE, 0);
     child(hwnd, "STATIC", "Your desktop, organized.", SUBTITLE, 0);
     for (id, caption) in [(NEW_FOLDER, "+ Folder panel"), (NEW_LIST, "+ Pinned list")]
         .into_iter()
+        .chain([ARRANGE_BUTTON])
         .chain(NAVIGATION.iter().copied())
         .chain(ACTIONS.iter().copied())
     {
@@ -43,7 +48,7 @@ pub fn create(hwnd: HWND) {
             ("Visible", 90),
         ],
     );
-    child(hwnd, "STATIC", "Ready", STATUS, 0);
+    child(hwnd, "STATIC", &crate::locale::text("Ready"), STATUS, 0);
     VIEWS.with(|views| {
         views.borrow_mut().insert(
             hwnd as usize,
@@ -61,6 +66,7 @@ pub fn create(hwnd: HWND) {
                 tab_count: 0,
                 kind: String::new(),
                 loaded: true,
+                failed: false,
                 searching: false,
                 search_open: false,
                 options: panel_options::Options::default(),
@@ -131,6 +137,7 @@ pub fn select(hwnd: HWND, command: u16) {
         HIDE_PANEL as i32,
         MANAGE_TABS as i32,
         PANEL_SETTINGS as i32,
+        ARRANGE as i32,
     ] {
         unsafe {
             ShowWindow(
@@ -143,7 +150,7 @@ pub fn select(hwnd: HWND, command: u16) {
             );
         }
     }
-    for page in PREFERENCES {
+    for page in PREFERENCES.iter().chain(&[INTRODUCTION, ASSISTANT]) {
         unsafe {
             ShowWindow(
                 control(hwnd, form_id(*page)),
@@ -157,7 +164,7 @@ pub fn select(hwnd: HWND, command: u16) {
     }
 }
 pub fn sidebar(width: i32) -> i32 {
-    if width < 900 { 220 } else { 240 }
+    if width < 900 { 232 } else { 252 }
 }
 fn section_top(height: i32) -> i32 {
     if height < 600 { 184 } else { 236 }
@@ -186,18 +193,19 @@ pub fn layout(hwnd: HWND, width: i32, height: i32) {
         body - 4,
         24,
     );
-    let step = if height < 540 { 40 } else { 44 };
+    // All entries stay visible in the smallest window.
+    let step = ((height - top - 68) / NAVIGATION.len() as i32).clamp(36, 44);
     for (i, (id, _)) in NAVIGATION.iter().enumerate() {
         move_control(
             hwnd,
             *id as i32,
-            14,
+            10,
             top + 60 + i as i32 * step,
-            rail - 28,
-            40,
+            rail - 20,
+            step.min(40),
         );
     }
-    for command in PREFERENCES {
+    for command in PREFERENCES.iter().chain(&[INTRODUCTION, ASSISTANT]) {
         move_control(
             hwnd,
             form_id(*command),
@@ -219,6 +227,8 @@ pub fn layout(hwnd: HWND, width: i32, height: i32) {
         body - card - 14,
         card_height,
     );
+    // Between the heading and the number of panels.
+    move_control(hwnd, ARRANGE as i32, width - 312, section, 196, 32);
     let action_width = ((body - 24) / 4).min(190);
     for (index, (id, _)) in ACTIONS.iter().enumerate() {
         move_control(
@@ -334,7 +344,7 @@ pub fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
         chrome::label(
             dc,
             &crate::locale::text("Your panels"),
-            area(hwnd, rail + 28, section, 180, 30),
+            area(hwnd, rail + 28, section, 230, 32),
             chrome::font(hwnd, 1),
             p.text,
             DT_VCENTER | DT_SINGLELINE,
@@ -342,7 +352,7 @@ pub fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
         chrome::label(
             dc,
             &format!("{count} {}", crate::locale::text("panels")),
-            area(hwnd, width - 180, section, 150, 30),
+            area(hwnd, width - 108, section, 80, 32),
             chrome::font(hwnd, 0),
             p.muted,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
@@ -369,21 +379,26 @@ pub fn draw_button(draw: &DRAWITEMSTRUCT) {
     let pressed = draw.itemState & ODS_SELECTED != 0;
     let focused = chrome::keyboard_focus(draw.hwndItem);
     let card = matches!(id, NEW_FOLDER | NEW_LIST);
-    let action = ACTIONS.iter().any(|(command, _)| *command == id);
+    let action = id == ARRANGE || ACTIONS.iter().any(|(command, _)| *command == id);
     let compact_action = action && draw.rcItem.right - draw.rcItem.left < chrome::scale(hwnd, 152);
     let disabled = draw.itemState & ODS_DISABLED != 0;
-    let active = active(hwnd) == id;
+    let page = active(hwnd);
+    // The introduction takes the place of the empty overview.
+    let active = page == id || (id == OVERVIEW && matches!(page, INTRODUCTION | ARRANGE));
     let icon = match id {
         OVERVIEW => "\u{e80f}",
         GENERAL => "\u{e946}",
         THEMES => "\u{e790}",
         SHORTCUTS => "\u{e765}",
+        ASSISTANT => "\u{e8bd}",
+        HELP => "\u{e897}",
         NEW_FOLDER => "\u{e8b7}",
         NEW_LIST => "\u{e718}",
         TOGGLE => "\u{e890}",
         SHOW_PANEL => "\u{e890}",
         HIDE_PANEL => "\u{ed1a}",
         MANAGE_TABS => "\u{e8a9}",
+        ARRANGE => "\u{e80a}",
         LAYOUTS => "\u{e8a9}",
         BACKUPS => "\u{e81c}",
         AUTO_SORT => "\u{e8cb}",

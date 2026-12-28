@@ -1,5 +1,7 @@
 use super::*;
+use std::os::windows::fs::OpenOptionsExt;
 use std::{cell::RefCell, collections::HashMap, io::Write};
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -117,7 +119,7 @@ fn verifies_stages_caches_and_rechecks_the_downloaded_binary() {
             .cloned()
             .ok_or_else(|| "Unexpected URL".into())
     };
-    let pending = check_and_stage(&fixture.0, &target, "2.0.0", &get)
+    let pending = check_and_stage(&fixture.0, &target, "2.0.0", false, &get)
         .unwrap()
         .unwrap();
     let staged = pending.verify(&fixture.0).unwrap();
@@ -126,7 +128,7 @@ fn verifies_stages_caches_and_rechecks_the_downloaded_binary() {
     assert!(!fixture.0.join("pending.json").exists()); // UI decides whether to opt in.
     remember(&fixture.0, &pending).unwrap();
     requests.borrow_mut().clear();
-    let cached = check_and_stage(&fixture.0, &target, "2.0.0", &get)
+    let cached = check_and_stage(&fixture.0, &target, "2.0.0", false, &get)
         .unwrap()
         .unwrap();
     assert_eq!(cached.directory, pending.directory);
@@ -144,7 +146,7 @@ fn canonical_package_updates_both_existing_and_new_executable_paths() {
         let target = fixture.0.join(filename);
         let bytes = executable();
         let responses = release(package(&[(EXECUTABLE, &bytes)]));
-        let staged = check_and_stage(&fixture.0, &target, "2.0.0", &|url, _| {
+        let staged = check_and_stage(&fixture.0, &target, "2.0.0", false, &|url, _| {
             Ok(responses[url].clone())
         })
         .unwrap()
@@ -174,7 +176,7 @@ fn rejects_mismatched_names_and_lookalike_repositories() {
     );
     for root in [
         "https://github.com/Koala280/OpenDesktop-extra/releases/download/",
-        "https://github.com/Someone/OpenDesktop/releases/download/",
+        "https://github.com/OtherOwner/OpenDesktop/releases/download/",
         "https://github.com/Koala280/DesktopPlus/releases/download/",
     ] {
         let responses = release_at(root, package(&[(EXECUTABLE, &bytes)]));
@@ -196,8 +198,8 @@ fn corrupt_or_incompatible_releases_never_stage_an_executable() {
     ] {
         let fixture = Fixture::new();
         let mut responses = release(package(&[("OpenDesktop.exe", &executable())]));
-        let sums = format!("{ASSET_ROOT}v2.1.0/SHA256SUMS.txt");
-        let manifest = format!("{ASSET_ROOT}v2.1.0/release-manifest.json");
+        let sums = format!("{}v2.1.0/SHA256SUMS.txt", ASSET_ROOT);
+        let manifest = format!("{}v2.1.0/release-manifest.json", ASSET_ROOT);
         match mode {
             "checksum" => {
                 responses.insert(sums, vec![b'0'; 64]);
@@ -231,6 +233,7 @@ fn corrupt_or_incompatible_releases_never_stage_an_executable() {
             &fixture.0,
             &fixture.0.join("installed.exe"),
             "2.0.0",
+            false,
             &|url, _| {
                 responses
                     .get(url)
@@ -258,6 +261,7 @@ fn old_draft_and_prerelease_metadata_do_not_download_assets() {
             &fixture.0,
             &fixture.0.join("installed.exe"),
             "2.0.0",
+            false,
             &|url, _| {
                 assert_eq!(url, API);
                 Ok(response.clone())
@@ -311,6 +315,67 @@ fn replacement_backs_up_and_rolls_back_when_restart_fails() {
     assert_eq!(fs::read(&target).unwrap(), b"new executable");
 }
 #[test]
+fn only_the_newest_leftovers_of_updates_are_kept() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("Updates");
+    let target = fixture.0.join("OpenDesktop.exe");
+    let days_ago = |path: &Path, days: u64| {
+        let time = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    for (name, days) in [
+        ("OpenDesktop.exe", 1),
+        ("OpenDesktop.a1.previous.exe", 30),
+        ("OpenDesktop.b2.previous.exe", 20),
+        ("OpenDesktop.c3.previous.exe", 40),
+        ("OpenDesktop.my copy.previous.exe", 90),
+        ("Other.a1.previous.exe", 90),
+    ] {
+        fs::write(fixture.0.join(name), name).unwrap();
+        days_ago(&fixture.0.join(name), days);
+    }
+    for (name, days) in [
+        ("a1", 30),
+        ("b2", 20),
+        ("d4", 0),
+        ("e5", 0),
+        ("My files", 90),
+    ] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("job.json"), "{}").unwrap();
+        days_ago(&root.join(name), days);
+    }
+    fs::write(root.join("last-result.txt"), "Installed").unwrap();
+    clean(&root, &target);
+    let names = |folder: &Path| {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&fixture.0),
+        [
+            "OpenDesktop.b2.previous.exe",
+            "OpenDesktop.exe",
+            "OpenDesktop.my copy.previous.exe",
+            "Other.a1.previous.exe",
+            "Updates"
+        ]
+    );
+    assert_eq!(names(&root), ["My files", "d4", "e5", "last-result.txt"]);
+    // Nothing to clean on a first start.
+    clean(&fixture.0.join("missing"), &fixture.0.join("missing/a.exe"));
+}
+#[test]
 fn missing_download_cannot_damage_existing_installation() {
     let fixture = Fixture::new();
     let target = fixture.0.join("OpenDesktop.exe");
@@ -347,4 +412,183 @@ fn live_release_metadata_uses_windows_https() {
     assert!(!release.assets.is_empty());
     let sums = http::get(asset(&release, "SHA256SUMS.txt").unwrap(), METADATA_LIMIT).unwrap();
     assert!(!sums.is_empty());
+}
+
+/// Releases as the GitHub list returns them, newest first.
+fn releases(versions: &[&str]) -> HashMap<String, Vec<u8>> {
+    let mut responses = HashMap::new();
+    let mut list = Vec::new();
+    for version in versions {
+        let mut bytes = executable();
+        bytes.extend_from_slice(version.as_bytes());
+        for (url, body) in release(package(&[("OpenDesktop.exe", &bytes)])) {
+            // The checksum covers the package, which only differs in its name.
+            let body = if url.ends_with(".zip") {
+                body
+            } else {
+                String::from_utf8(body)
+                    .unwrap()
+                    .replace("2.1.0", version)
+                    .into_bytes()
+            };
+            if url == API {
+                list.push(json::<serde_json::Value>(&body).unwrap());
+            } else {
+                responses.insert(url.replace("2.1.0", version), body);
+            }
+        }
+    }
+    responses.insert(LIST.into(), serde_json::to_vec(&list).unwrap());
+    responses
+}
+const LIST: &str = "https://api.github.com/repositories/956196186/releases?per_page=100";
+fn answer(
+    responses: &HashMap<String, Vec<u8>>,
+) -> impl Fn(&str, usize) -> Result<Vec<u8>, String> + '_ {
+    |url, _| {
+        responses
+            .get(url)
+            .cloned()
+            .ok_or_else(|| "Unexpected URL".into())
+    }
+}
+fn offline(_: &str, _: usize) -> Result<Vec<u8>, String> {
+    Err("Network error".into())
+}
+fn names(list: &versions::List) -> Vec<(&str, bool)> {
+    list.entries
+        .iter()
+        .map(|entry| (entry.version.as_str(), entry.saved))
+        .collect()
+}
+
+#[test]
+fn lists_only_released_versions_of_this_edition() {
+    let fixture = Fixture::new();
+    let mut responses = releases(&[
+        "2.5.101", "2.5.100", "2.4.101", "2.4.100", "2.3.110", "2.3.0",
+    ]);
+    let mut list: serde_json::Value = json(&responses[LIST]).unwrap();
+    list[0]["draft"] = true.into();
+    list[1]["prerelease"] = true.into();
+    responses.insert(LIST.into(), serde_json::to_vec(&list).unwrap());
+    let list = versions::list_with(&fixture.0, "2.4.101", &answer(&responses));
+    assert_eq!(names(&list), [("2.4.100", false)]);
+    assert!(list.error.is_none());
+    assert!(list.outdated("2.4.100"));
+    assert!(!list.outdated("2.4.101"));
+}
+#[test]
+fn a_chosen_older_version_is_downloaded_and_checked_like_an_update() {
+    let fixture = Fixture::new();
+    let target = fixture.0.join("installed.exe");
+    let mut responses = releases(&["2.4.101", "2.4.100"]);
+    let list = versions::list_with(&fixture.0, "2.4.101", &answer(&responses));
+    let pending =
+        versions::prepare_with(&fixture.0, &target, &list.entries[0], &answer(&responses)).unwrap();
+    assert_eq!(pending.version, "2.4.100");
+    assert!(pending.chosen);
+    assert!(
+        fs::read(pending.verify(&fixture.0).unwrap())
+            .unwrap()
+            .ends_with(b"2.4.100")
+    );
+    let sums = format!("{}v2.4.100/SHA256SUMS.txt", ASSET_ROOT);
+    responses.insert(sums, vec![b'0'; 64]);
+    assert!(
+        versions::prepare_with(&fixture.0, &target, &list.entries[0], &answer(&responses)).is_err()
+    );
+}
+#[test]
+fn a_saved_version_can_be_restored_without_internet() {
+    let fixture = Fixture::new();
+    let target = fixture.0.join("installed.exe");
+    versions::keep(&fixture.0, "2.4.100", &executable(), b"{}").unwrap();
+    let list = versions::list_with(&fixture.0, "2.4.101", &offline);
+    assert_eq!(names(&list), [("2.4.100", true)]);
+    assert_eq!(list.error.as_deref(), Some("Network error"));
+    assert!(list.outdated("2.4.100"));
+    let pending = versions::prepare_with(&fixture.0, &target, &list.entries[0], &offline).unwrap();
+    assert_eq!(
+        fs::read(pending.verify(&fixture.0).unwrap()).unwrap(),
+        executable()
+    );
+    // A damaged copy is neither offered nor installed.
+    fs::write(
+        fixture.0.join("Versions/2.4.100/OpenDesktop.exe"),
+        b"damaged",
+    )
+    .unwrap();
+    assert!(versions::prepare_with(&fixture.0, &target, &list.entries[0], &offline).is_err());
+    assert!(
+        versions::list_with(&fixture.0, "2.4.101", &offline)
+            .entries
+            .is_empty()
+    );
+}
+#[test]
+fn keeps_the_last_three_versions_with_their_settings() {
+    let fixture = Fixture::new();
+    for number in 100..105 {
+        let settings = format!("{{\"number\":{number}}}");
+        versions::keep(
+            &fixture.0,
+            &format!("2.4.{number}"),
+            &executable(),
+            settings.as_bytes(),
+        )
+        .unwrap();
+    }
+    versions::keep(&fixture.0, "0.0.1-dev", &executable(), b"{}").unwrap();
+    let list = versions::list_with(&fixture.0, "2.4.105", &offline);
+    assert_eq!(
+        names(&list),
+        [("2.4.104", true), ("2.4.103", true), ("2.4.102", true)]
+    );
+    assert_eq!(
+        fs::read(fixture.0.join("Versions/2.4.102/settings.json")).unwrap(),
+        b"{\"number\":102}"
+    );
+    assert_eq!(fs::read_dir(fixture.0.join("Versions")).unwrap().count(), 3);
+}
+#[test]
+fn a_version_that_did_not_start_is_only_offered_by_a_manual_check() {
+    let fixture = Fixture::new();
+    let target = fixture.0.join("installed.exe");
+    let responses = release(package(&[("OpenDesktop.exe", &executable())]));
+    write_failure(
+        &fixture.0,
+        &Failure {
+            version: "2.1.0".into(),
+            reported: false,
+        },
+    );
+    let check = |manual| {
+        check_and_stage(&fixture.0, &target, "2.0.0", manual, &answer(&responses)).unwrap()
+    };
+    assert!(check(false).is_none());
+    assert!(check(true).is_some());
+    assert_eq!(unreported_failure(&fixture.0).as_deref(), Some("2.1.0"));
+    assert_eq!(unreported_failure(&fixture.0), None);
+    assert!(check(false).is_none());
+}
+#[test]
+fn only_a_program_that_ends_with_an_error_counts_as_failed() {
+    let run = |command: &str, ready: bool| {
+        let mut child = Command::new("cmd").args(["/c", command]).spawn().unwrap();
+        let result = watch(
+            &mut child,
+            |_| ready,
+            Duration::from_millis(300),
+            Duration::from_secs(3),
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    };
+    assert!(run("exit 3", false).is_err());
+    assert!(run("exit 0", false).is_ok());
+    assert!(run("ping -n 20 127.0.0.1 >nul", true).is_ok());
+    // Still running without a window, for example while it shows a message.
+    assert!(run("ping -n 20 127.0.0.1 >nul", false).is_ok());
 }

@@ -24,6 +24,31 @@ fn releasing_any_required_key_ends_the_foreground_chord() {
     assert!(!hotkey_held_with("", |_| true));
 }
 
+#[test]
+fn shortcuts_are_shown_in_the_selected_language_and_saved_in_one_spelling() {
+    let folder = std::env::temp_dir().join(crate::model::new_id());
+    for (language, shown) in [
+        ("de", "Strg + Alt + H"),
+        ("en", "Ctrl + Alt + H"),
+        ("lv", "Ctrl + Alt + H"),
+    ] {
+        crate::locale::configure(language, &folder);
+        for typed in ["Strg + Alt + H", "ctrl+alt+h", "Control + ALT + H"] {
+            assert_eq!(saved_shortcut(typed), "Ctrl + Alt + H");
+            assert_eq!(shown_shortcut(typed), shown, "{language}");
+        }
+        assert_eq!(hotkey(&shown_shortcut("Ctrl + Alt + H")), hotkey(shown));
+    }
+    crate::locale::configure("en", &folder);
+    assert_eq!(
+        saved_shortcut("umschalt + windows + f10"),
+        "Shift + Win + F10"
+    );
+    // Not a shortcut. It stays as it is, so that the person can correct it.
+    assert_eq!(saved_shortcut("Strg + nothing"), "Strg + nothing");
+    assert_eq!(shown_shortcut(""), "");
+}
+
 // Exercise actual Win32 visibility and stacking without opening the application
 // or sending keyboard input. All test windows stay outside the visible desktop.
 struct Windows {
@@ -66,6 +91,7 @@ impl Windows {
             settings: Settings::default(),
             preference_languages: Vec::new(),
             updater: crate::update::Updater::default(),
+            desktop_clicks: desktop_clicks::Clicks::default(),
             windows: HashMap::new(),
             hidden: false,
             foreground: false,
@@ -76,6 +102,9 @@ impl Windows {
             started: Instant::now(),
             sorting: false,
             smoke_errors: Vec::new(),
+            settling: Default::default(),
+            displays_changing: false,
+            kept_items: HashSet::new(),
         };
         for (hwnd, is_hidden) in [(visible, false), (hidden, true)] {
             let mut panel = Panel {
@@ -93,7 +122,11 @@ impl Windows {
                     sort: 0,
                     descending: false,
                     hover_restore: None,
-                    hover_held_open: false,
+                    folded_place: None,
+                    pushed: None,
+                    unfolded: None,
+                    held: false,
+                    clicked: None,
                     hover_suppressed: false,
                     fit_after_load: None,
                     image_gate: Arc::new(AtomicU64::new(0)),
@@ -552,4 +585,172 @@ fn clicking_search_does_not_request_dismissal_but_escape_does() {
         matches!(event, Event::SearchVisibility(hwnd, false) if *hwnd == windows.visible as usize))
     }));
     EVENTS.with(|events| events.borrow_mut().clear());
+}
+
+#[test]
+fn shortcuts_accept_german_key_names() {
+    assert_eq!(hotkey("Strg + Alt + P"), hotkey("Ctrl + Alt + P"));
+    assert_eq!(hotkey("strg+umschalt+f5"), hotkey("Ctrl + Shift + F5"));
+    assert!(hotkey("Strg + Umschalt").is_none());
+}
+
+#[test]
+fn search_with_text_stays_open_until_it_is_closed_on_purpose() {
+    let windows = Windows::new();
+    let edit = child(windows.visible, "EDIT", "", SEARCH, ES_AUTOHSCROLL as u32);
+    chrome::setup_search(edit);
+    let closes = |query: &str, message: u32, key: usize| {
+        set_text(edit, query);
+        EVENTS.with(|events| events.borrow_mut().clear());
+        unsafe {
+            SendMessageW(edit, message, key, 0);
+        }
+        EVENTS.with(|events| {
+            events
+                .borrow_mut()
+                .drain(..)
+                .any(|event| matches!(event, Event::SearchVisibility(_, false)))
+        })
+    };
+    assert!(closes("", WM_KILLFOCUS, 0));
+    assert!(!closes("notes", WM_KILLFOCUS, 0));
+    assert!(closes("notes", WM_KEYDOWN, VK_ESCAPE as usize));
+}
+
+#[test]
+fn backups_show_local_time_and_a_translated_reason() {
+    let seconds = 1_766_440_800;
+    let shown = time_text(seconds);
+    assert!(!shown.contains(&seconds.to_string()), "{shown}");
+    assert!(shown.contains("25") && shown.contains(':'), "{shown}");
+    assert_ne!(shown, time_text(seconds + 3600));
+}
+
+#[test]
+fn a_saved_layout_can_be_deleted_after_a_question() {
+    unsafe extern "system" fn answer(owner: HWND, _: u32, timer: usize, _: u32) {
+        unsafe {
+            let question = GetLastActivePopup(owner);
+            if question != owner {
+                KillTimer(owner, timer);
+                PostMessageW(question, WM_COMMAND, IDYES as usize, 0);
+            } else {
+                PostMessageW(owner, WM_KEYDOWN, VK_UP as usize, 0);
+                PostMessageW(owner, WM_KEYDOWN, VK_RETURN as usize, 0);
+            }
+        }
+    }
+    let mut windows = Windows::new();
+    for name in ["Work", "Home"] {
+        windows.app.settings.layouts.push(Layout {
+            name: name.into(),
+            ..Layout::default()
+        });
+    }
+    unsafe {
+        SetTimer(windows.app.main, 9901, 200, Some(answer));
+    }
+    windows.app.layouts().unwrap();
+    let names: Vec<_> = windows
+        .app
+        .settings
+        .layouts
+        .iter()
+        .map(|layout| layout.name.as_str())
+        .collect();
+    assert_eq!(names, ["Work"]);
+}
+
+#[test]
+fn the_panel_that_unfolded_last_lies_in_front_of_the_others() {
+    let mut fixture = Windows::new();
+    let (first, second, covering) = (fixture.visible, fixture.hidden, fixture.covering);
+    let app = &mut fixture.app;
+    let ahead = |a: HWND, b: HWND| unsafe {
+        let mut below = GetWindow(a, GW_HWNDNEXT);
+        while !below.is_null() && below != b {
+            below = GetWindow(below, GW_HWNDNEXT);
+        }
+        !below.is_null()
+    };
+    for panel in &mut app.settings.windows {
+        panel.is_hidden = false;
+        panel.is_collapsed = true;
+        panel_options::Options {
+            hover: true,
+            ..Default::default()
+        }
+        .write(panel);
+    }
+    app.sync_panel_visibility();
+    assert!(ahead(covering, first) && ahead(covering, second));
+    let hover = |app: &mut App, hwnd: HWND, inside| {
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut bounds) };
+        app.hover_at(hwnd as usize, inside, bounds);
+    };
+    for (front, back) in [(first, second), (second, first), (first, second)] {
+        // Unfolding under the pointer is enough, nobody clicks.
+        hover(app, front, true);
+        assert!(ahead(front, back));
+        // Windows of other programs still cover the panels.
+        assert!(ahead(covering, front));
+        hover(app, front, false);
+        assert!(ahead(front, back));
+        // Neither the shortcut nor hiding other panels mixes up the order.
+        app.set_foreground(true);
+        assert!(ahead(front, back));
+        app.set_foreground(false);
+        assert!(ahead(front, back) && ahead(covering, front));
+        app.sync_panel_visibility();
+        assert!(ahead(front, back) && ahead(covering, front));
+    }
+    // A click on the title holds a panel open and in front of others that unfold
+    // while the pointer crosses them.
+    hover(app, first, true);
+    app.event(Event::HeaderClick(first as usize, false))
+        .unwrap();
+    hover(app, first, false);
+    assert!(!app.settings.windows[0].is_collapsed);
+    hover(app, second, true);
+    assert!(app.windows[&(second as usize)].hover_restore.is_some());
+    assert!(ahead(first, second) && ahead(covering, first));
+    app.set_foreground(true);
+    app.set_foreground(false);
+    assert!(ahead(first, second) && ahead(covering, first));
+    // Holding the other one as well brings that one to the front.
+    app.event(Event::HeaderClick(second as usize, true))
+        .unwrap();
+    assert!(ahead(second, first) && !app.settings.windows[1].is_collapsed);
+    // A double-click on the empty desktop folds both. Only now is it of interest.
+    let folded = |app: &App| -> Vec<bool> {
+        let panels = &app.settings.windows;
+        panels.iter().map(|panel| panel.is_collapsed).collect()
+    };
+    assert!(app.desktop_clicks.watching());
+    app.settings.fold_on_desktop_double_click = false;
+    app.changed();
+    assert!(!app.desktop_clicks.watching());
+    app.event(Event::DesktopDoubleClick).unwrap();
+    assert_eq!(folded(app), [false, false]);
+    app.settings.fold_on_desktop_double_click = true;
+    app.event(Event::DesktopDoubleClick).unwrap();
+    assert_eq!(folded(app), [true, true]);
+    assert!(!app.desktop_clicks.watching());
+    // Without Ctrl the click on another title folds the first panel.
+    app.event(Event::HeaderClick(first as usize, false))
+        .unwrap();
+    assert_eq!(folded(app), [false, true]);
+    app.event(Event::HeaderClick(second as usize, false))
+        .unwrap();
+    assert_eq!(folded(app), [true, false]);
+    // The next click folds it again.
+    app.event(Event::HeaderClick(second as usize, false))
+        .unwrap();
+    assert_eq!(folded(app), [true, true]);
+    // The same applies to a panel that is opened with its button or a double-click.
+    app.set_panel_collapsed(second as usize, false);
+    assert!(ahead(second, first) && ahead(covering, second));
+    app.set_panel_collapsed(first as usize, false);
+    assert!(ahead(first, second) && ahead(covering, first));
 }

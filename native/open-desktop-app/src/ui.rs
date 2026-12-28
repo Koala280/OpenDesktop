@@ -1,22 +1,28 @@
 mod app;
+mod assistant;
+mod backdrop;
 mod chrome;
 mod content;
 mod dashboard;
 mod design;
+mod desktop_clicks;
 mod dialog;
 mod drag_drop;
 mod empty_panel;
 mod form;
 mod glass;
 mod grip;
+mod guide;
 mod icon_grid;
 mod images;
+mod introduction;
 mod layout_builder;
 mod marquee;
 mod menus;
 mod motion;
 mod panel_options;
 mod rule_editor;
+mod saving;
 mod scrollbars;
 mod scrolling;
 mod sort_rules;
@@ -29,7 +35,7 @@ use crate::{
     shell::{self, wide},
     worker::Row,
 };
-pub use app::{restore_before_uninstall, run};
+pub use app::{restore_before_uninstall, return_desktop_items, run};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -47,9 +53,12 @@ use windows_sys::Win32::{
     UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-const CLASS: &str = "OpenDesktop.Rust.Window";
+pub(crate) const CLASS: &str = "OpenDesktop.Rust.Window";
 const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SAVE_TIMER: usize = 1;
+const DISPLAY_TIMER: usize = 17;
+const GRID_TIMER: usize = 19;
+const PUSH_TIMER: usize = 20;
 const FOREGROUND_TIMER: usize = 2;
 const SMOKE_TIMER: usize = 3;
 const SORT_TIMER: usize = 4;
@@ -100,6 +109,7 @@ const EMPTY_RECYCLE: u16 = 236;
 const WINDOWS_MENU: u16 = 237;
 const COLUMNS: u16 = 238;
 const SEARCH_TOGGLE: u16 = 239;
+const PUT_BACK: u16 = 240;
 const PANEL_HEADER_HEIGHT: i32 = 48;
 const MOVE_PANEL: u16 = 241;
 const RESIZE_GRIP: u16 = 242;
@@ -112,23 +122,39 @@ const SHOW_PANEL: u16 = 248;
 const TOGGLE_SELECTED: u16 = 249;
 const MANAGE_TABS: u16 = 250;
 const HIDE_TAB: u16 = 251;
+const INTRODUCTION: u16 = 252;
+const ASSISTANT: u16 = 253;
+const GUIDE: u16 = 254;
+const ARRANGE: u16 = 255;
+const ARRANGE_NOW: u16 = 256;
+const EARLIER_PLACES: u16 = 257;
 const HOVER_TIMER: usize = 5;
 const ZOOM_TIMER: usize = 6;
 const TRAY_RETRY_TIMER: usize = 7;
 const UPDATE_TIMER: usize = 8;
 const ZOOM_STATUS_TIMER: usize = 9;
+const DRAG_TIMER: usize = 18;
+static END_ACCEPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Start of GUID_IO_VOLUME_LOCK, which no other event shares.
+const VOLUME_LOCK: u32 = 0x5070_8874;
 
 enum Event {
+    Assistant(assistant::Action),
+    Introduction(introduction::Action),
     SortRules(sort_rules::Action),
     PreferenceSaved(u16, form::Answer),
     PreferenceCancelled(u16),
     Command(usize, u16),
     PanelVisibility(usize),
+    /// A click on the title that moved nothing, and whether Ctrl was held.
+    HeaderClick(usize, bool),
     HeaderDoubleClick(usize),
+    DesktopDoubleClick,
     Close(usize),
     Geometry(usize),
     Search(usize),
     SearchVisibility(usize, bool),
+    EndSession,
     Tab(usize, usize),
     Activate(usize, usize),
     Column(usize, usize),
@@ -142,12 +168,15 @@ enum Event {
     Metadata(usize, PathBuf, u64, usize),
     Columns(usize),
     TaskbarCreated,
+    DrivesChanged,
+    DisplaysChanged,
 
     Hover(usize),
     Zoom(usize, i32),
     ApplyZoom(usize),
     HideZoom(usize),
     DisplayScale(usize),
+    WindowsColors,
 }
 struct ViewData {
     source: Option<content::Source>,
@@ -163,6 +192,7 @@ struct ViewData {
     tab_count: usize,
     kind: String,
     loaded: bool,
+    failed: bool,
     searching: bool,
     search_open: bool,
     options: panel_options::Options,
@@ -171,11 +201,30 @@ struct ViewData {
 }
 thread_local! {
     static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static WATCHER: RefCell<Option<crate::watcher::Watcher>> = const { RefCell::new(None) };
     static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static VIEWS: RefCell<HashMap<usize, ViewData>> = RefCell::new(HashMap::new());
     static PALETTE: RefCell<Palette> = RefCell::new(Palette::new(&Theme::default()));
     static METADATA: RefCell<MetadataCache> = RefCell::new(MetadataCache::default());
     static PANEL_PALETTES: RefCell<HashMap<usize, Palette>> = RefCell::new(HashMap::new());
+}
+/// Opens a collapsed panel that expands under the pointer and watches when it leaves.
+fn track_hover(hwnd: HWND) {
+    let start = VIEWS.with(|views| {
+        if let Some(view) = views.borrow_mut().get_mut(&(hwnd as usize)) {
+            if view.options.hover && view.collapsed && !view.hover_tracking {
+                view.hover_tracking = true;
+                return true;
+            }
+        }
+        false
+    });
+    if start {
+        unsafe {
+            SetTimer(hwnd, HOVER_TIMER, 32, None);
+        }
+        emit(Event::Hover(hwnd as usize));
+    }
 }
 fn with_palette<T>(hwnd: HWND, apply: impl FnOnce(&Palette) -> T) -> T {
     PANEL_PALETTES.with(|palettes| {
@@ -191,6 +240,24 @@ fn with_palette<T>(hwnd: HWND, apply: impl FnOnce(&Palette) -> T) -> T {
         }
         PALETTE.with(|palette| apply(&palette.borrow()))
     })
+}
+/// Every window of the program gets the message, so this runs several times.
+fn end_session() {
+    use std::sync::atomic::Ordering;
+    static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Windows does not wait any longer once the message has been answered.
+    saving::now();
+    if ENDING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    emit(Event::EndSession);
+    // An open dialog keeps the event waiting. Nobody will answer it any more.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        if !END_ACCEPTED.load(Ordering::Relaxed) {
+            std::process::exit(0);
+        }
+    });
 }
 fn emit(event: Event) {
     let wake = EVENTS.with(|events| {
@@ -403,11 +470,134 @@ fn color(text: &str, fallback: u32) -> u32 {
         .map(|rgb| ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16))
         .unwrap_or(fallback)
 }
+fn control_held() -> bool {
+    unsafe { GetKeyState(VK_CONTROL as i32) < 0 }
+}
+thread_local! {
+    /// Where the title was pressed, until the button is released.
+    static CAPTION_PRESS: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+    /// The same for a fixed panel, which Windows does not move.
+    static FIXED_PRESS: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+/// Whether the title was only clicked: the pointer is where it was pressed.
+fn click_only() -> bool {
+    CAPTION_PRESS.get().is_some_and(pointer_stayed)
+}
+fn pointer_stayed((x, y): (i32, i32)) -> bool {
+    unsafe {
+        let mut pointer = POINT::default();
+        GetCursorPos(&mut pointer);
+        (pointer.x - x).abs() <= GetSystemMetrics(SM_CXDRAG)
+            && (pointer.y - y).abs() <= GetSystemMetrics(SM_CYDRAG)
+    }
+}
+/// Lets Windows move the panel and returns once the button is released. If the pointer
+/// stayed in place, this was a click. The button for moving a panel sends the same
+/// message, but a click on it does nothing.
+fn caption_press(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let point = POINT {
+        x: (lparam & 0xffff) as i16 as i32,
+        y: ((lparam >> 16) & 0xffff) as i16 as i32,
+    };
+    let control = control_held();
+    let title = unsafe { WindowFromPoint(point) } == hwnd;
+    CAPTION_PRESS.set(Some((point.x, point.y)));
+    let result = unsafe { DefWindowProcW(hwnd, WM_NCLBUTTONDOWN, wparam, lparam) };
+    let clicked = title && click_only();
+    CAPTION_PRESS.set(None);
+    if clicked {
+        emit(Event::HeaderClick(hwnd as usize, control));
+    }
+    result
+}
+thread_local! {
+    /// With an active grid the grid decides where a dragged panel goes.
+    static SNAPPING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// From the corner of the panel to the pointer that drags it.
+    static GRABBED: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((0, 0)) };
+}
+/// Windows reports the move only after the pointer has left the place of the press, so
+/// that place counts. Otherwise the panel would lag behind by the first step.
+fn begin_move(hwnd: HWND) {
+    let mut area = RECT::default();
+    unsafe {
+        GetWindowRect(hwnd, &mut area);
+    }
+    let (x, y) = CAPTION_PRESS.get().unwrap_or_else(|| {
+        let mut pointer = POINT::default();
+        unsafe { GetCursorPos(&mut pointer) };
+        (pointer.x, pointer.y)
+    });
+    GRABBED.set((x - area.left, y - area.top));
+}
+/// Lets a dragged panel snap to the screen and to other panels. With Alt it moves
+/// freely. The place follows from the pointer, so a snapped panel comes loose again.
+fn snap_panel(hwnd: HWND, area: &mut RECT) {
+    if !SNAPPING.get() {
+        return;
+    }
+    unsafe extern "system" fn collect(hwnd: HWND, found: LPARAM) -> i32 {
+        unsafe {
+            if chrome::panel(hwnd) && IsWindowVisible(hwnd) != 0 {
+                (&mut *(found as *mut Vec<HWND>)).push(hwnd);
+            }
+        }
+        1
+    }
+    unsafe {
+        let mut pointer = POINT::default();
+        GetCursorPos(&mut pointer);
+        let (x, y) = GRABBED.get();
+        let (left, top) = (pointer.x - x, pointer.y - y);
+        let free = (
+            left,
+            top,
+            left + area.right - area.left,
+            top + area.bottom - area.top,
+        );
+        let mut monitor = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..std::mem::zeroed()
+        };
+        let known = GetMonitorInfoW(
+            MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        ) != 0;
+        let place = if !known || GetAsyncKeyState(VK_MENU as i32) < 0 {
+            free
+        } else {
+            let mut panels: Vec<HWND> = Vec::new();
+            EnumThreadWindows(
+                windows_sys::Win32::System::Threading::GetCurrentThreadId(),
+                Some(collect),
+                &raw mut panels as isize,
+            );
+            let others: Vec<_> = panels
+                .into_iter()
+                .filter(|panel| *panel != hwnd)
+                .map(|panel| {
+                    let mut area = RECT::default();
+                    GetWindowRect(panel, &mut area);
+                    let area = motion::destination(panel).unwrap_or(area);
+                    (area.left, area.top, area.right, area.bottom)
+                })
+                .collect();
+            let work = monitor.rcWork;
+            crate::snap::snap(
+                free,
+                (work.left, work.top, work.right, work.bottom),
+                &others,
+                chrome::scale(hwnd, 12),
+            )
+        };
+        (area.left, area.top, area.right, area.bottom) = place;
+    }
+}
 fn message(owner: HWND, text: &str) {
     unsafe {
         MessageBoxW(
             owner,
-            wide(text).as_ptr(),
+            wide(crate::locale::text(text)).as_ptr(),
             wide(crate::APP_NAME).as_ptr(),
             MB_OK | MB_ICONINFORMATION,
         );
@@ -417,9 +607,9 @@ fn confirm(owner: HWND, text: &str) -> bool {
     unsafe {
         MessageBoxW(
             owner,
-            wide(text).as_ptr(),
+            wide(crate::locale::text(text)).as_ptr(),
             wide(crate::APP_NAME).as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
         ) == IDYES
     }
 }
@@ -846,6 +1036,54 @@ fn date_text(ticks: u64) -> String {
         }
     }
 }
+/// Local date and time of `seconds` since 1970, in the format chosen in Windows.
+fn time_text(seconds: u64) -> String {
+    use windows_sys::Win32::{Globalization::*, System::Time::*};
+    let ticks = seconds
+        .saturating_mul(10_000_000)
+        .saturating_add(116_444_736_000_000_000);
+    let time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    let mut date = [0u16; 80];
+    let mut clock = [0u16; 80];
+    unsafe {
+        // Unlike FileTimeToLocalFileTime, this uses the daylight saving time of that day.
+        if FileTimeToSystemTime(&time, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0
+        {
+            return seconds.to_string();
+        }
+        let days = GetDateFormatEx(
+            null(),
+            DATE_SHORTDATE,
+            &local,
+            null(),
+            date.as_mut_ptr(),
+            date.len() as i32,
+            null(),
+        );
+        let hours = GetTimeFormatEx(
+            null(),
+            TIME_NOSECONDS,
+            &local,
+            null(),
+            clock.as_mut_ptr(),
+            clock.len() as i32,
+        );
+        if days == 0 || hours == 0 {
+            return seconds.to_string();
+        }
+        format!(
+            "{} {}",
+            String::from_utf16_lossy(&date[..days as usize - 1]),
+            String::from_utf16_lossy(&clock[..hours as usize - 1])
+        )
+    }
+}
 fn display_info(hwnd: HWND, notification: *mut NMLVDISPINFOW) {
     let notification = unsafe { &mut *notification };
     let item = &mut notification.item;
@@ -1073,6 +1311,10 @@ unsafe extern "system" fn list_proc(
             VK_F2 => Some(RENAME),
             VK_F5 => Some(REFRESH),
             VK_BACK => Some(UP),
+            VK_ESCAPE if chrome::panel(parent as _) => {
+                emit(Event::SearchVisibility(parent, false));
+                None
+            }
             0x43 if ctrl => Some(COPY),
             0x58 if ctrl => Some(CUT),
             0x56 if ctrl => Some(PASTE),
@@ -1205,6 +1447,24 @@ unsafe extern "system" fn window_proc(
             emit(Event::HeaderDoubleClick(hwnd as usize));
             return 0;
         }
+        WM_NCLBUTTONDOWN if chrome::panel(hwnd) && wparam == HTCAPTION as usize => {
+            return caption_press(hwnd, wparam, lparam);
+        }
+        // A fixed panel has no caption, so a click there arrives here.
+        WM_LBUTTONDOWN
+            if chrome::panel(hwnd)
+                && ((lparam >> 16) as i16 as i32)
+                    < chrome::scale(hwnd, chrome::header_height(hwnd)) =>
+        {
+            let mut pointer = POINT::default();
+            unsafe { GetCursorPos(&mut pointer) };
+            FIXED_PRESS.set(Some((pointer.x, pointer.y)));
+        }
+        WM_LBUTTONUP if chrome::panel(hwnd) => {
+            if FIXED_PRESS.take().is_some_and(pointer_stayed) {
+                emit(Event::HeaderClick(hwnd as usize, control_held()));
+            }
+        }
         WM_PAINT if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } != 0 => {
             chrome::frame(hwnd, None);
             return 0;
@@ -1213,8 +1473,17 @@ unsafe extern "system" fn window_proc(
             chrome::frame(hwnd, Some(wparam as HDC));
             return 0;
         }
+        desktop_clicks::DOUBLE_CLICK => {
+            emit(Event::DesktopDoubleClick);
+            return 0;
+        }
+        backdrop::READY => {
+            backdrop::receive();
+            return 0;
+        }
         WM_NCDESTROY => {
             glass::release(hwnd);
+            backdrop::release(hwnd);
             icon_grid::forget(hwnd);
             chrome::release(hwnd);
         }
@@ -1303,10 +1572,17 @@ unsafe extern "system" fn window_proc(
         WM_ENTERSIZEMOVE => {
             motion::cancel_resize(hwnd);
             icon_grid::begin_resize(hwnd);
+            begin_move(hwnd);
+        }
+        WM_MOVING if chrome::panel(hwnd) => {
+            snap_panel(hwnd, unsafe { &mut *(lparam as *mut RECT) });
+            return 1;
         }
         WM_EXITSIZEMOVE => {
             icon_grid::end_resize(hwnd);
-            emit(Event::Geometry(hwnd as usize));
+            if !click_only() {
+                emit(Event::Geometry(hwnd as usize));
+            }
             return 0;
         }
         WM_DPICHANGED => {
@@ -1351,10 +1627,76 @@ unsafe extern "system" fn window_proc(
                     },
                 ),
             };
+            if main {
+                // With high scaling the smallest size can exceed a small screen.
+                let mut monitor: MONITORINFO = unsafe { std::mem::zeroed() };
+                monitor.cbSize = std::mem::size_of_val(&monitor) as u32;
+                let found = unsafe {
+                    GetMonitorInfoW(
+                        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                        &mut monitor,
+                    )
+                };
+                if found != 0 {
+                    let (work, least) = (monitor.rcWork, &mut info.ptMinTrackSize);
+                    least.x = least.x.min(work.right - work.left);
+                    least.y = least.y.min(work.bottom - work.top);
+                }
+            }
             return 0;
+        }
+        // Windows removes a drive only if its folders are closed before the answer.
+        // Explorer locks the volume first and announces that separately.
+        WM_DEVICECHANGE
+            if matches!(wparam as u32, DBT_DEVICEQUERYREMOVE | DBT_CUSTOMEVENT) && lparam != 0 =>
+        {
+            let device = lparam as *const DEV_BROADCAST_HDR;
+            if unsafe { (*device).dbch_devicetype } == DBT_DEVTYP_HANDLE {
+                let device = unsafe { &*device.cast::<DEV_BROADCAST_HANDLE>() };
+                if wparam as u32 == DBT_DEVICEQUERYREMOVE
+                    || device.dbch_eventguid.data1 == VOLUME_LOCK
+                {
+                    WATCHER.with(|watcher| {
+                        if let Some(watcher) = watcher.borrow().as_ref() {
+                            watcher.release(device.dbch_handle as usize);
+                        }
+                    });
+                }
+            }
+            return 1;
+        }
+        WM_DEVICECHANGE
+            if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } == 1
+                && matches!(wparam as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE) =>
+        {
+            emit(Event::DrivesChanged);
+        }
+        WM_DISPLAYCHANGE if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } == 1 => {
+            emit(Event::DisplaysChanged);
+        }
+        // Windows sends this when transparency effects are switched on or off.
+        WM_SETTINGCHANGE
+            if unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } == 1
+                && lparam != 0
+                && unsafe {
+                    windows_sys::Win32::Globalization::lstrcmpiW(
+                        lparam as _,
+                        wide("ImmersiveColorSet").as_ptr(),
+                    )
+                } == 0 =>
+        {
+            emit(Event::WindowsColors);
         }
         WM_CLOSE => {
             emit(Event::Close(hwnd as usize));
+            return 0;
+        }
+        WM_QUERYENDSESSION => return 1,
+        // Setup asks for the end like this, and so does Windows when signing out.
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                end_session();
+            }
             return 0;
         }
         WM_DESTROY => {
@@ -1371,6 +1713,10 @@ unsafe extern "system" fn window_proc(
             return 0;
         }
         WM_TIMER => {
+            if wparam == DRAG_TIMER {
+                drag_drop::follow_pointer(hwnd);
+                return 0;
+            }
             if wparam == ZOOM_TIMER {
                 emit(Event::ApplyZoom(hwnd as usize));
                 return 0;
@@ -1393,23 +1739,7 @@ unsafe extern "system" fn window_proc(
             ));
             return 0;
         }
-        WM_SETCURSOR if chrome::panel(hwnd) => {
-            let start = VIEWS.with(|views| {
-                if let Some(view) = views.borrow_mut().get_mut(&(hwnd as usize)) {
-                    if view.options.hover && view.collapsed && !view.hover_tracking {
-                        view.hover_tracking = true;
-                        return true;
-                    }
-                }
-                false
-            });
-            if start {
-                unsafe {
-                    SetTimer(hwnd, HOVER_TIMER, 32, None);
-                }
-                emit(Event::Hover(hwnd as usize));
-            }
-        }
+        WM_SETCURSOR if chrome::panel(hwnd) => track_hover(hwnd),
         TRAY_MESSAGE => {
             emit(Event::Tray(lparam as u32 & 0xffff));
             return 0;

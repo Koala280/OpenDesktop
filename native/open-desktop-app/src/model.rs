@@ -1,6 +1,8 @@
+use crate::grid::Grid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 mod appearance;
 pub use appearance::*;
@@ -101,6 +103,8 @@ pub struct Panel {
     pub preset_name: String,
     pub header_style: Option<HeaderStyle>,
     pub appearance_overrides: AppearanceOverrides,
+    #[serde(rename = "BackgroundPicture", skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -131,6 +135,7 @@ impl Default for Panel {
             preset_name: String::new(),
             header_style: None,
             appearance_overrides: AppearanceOverrides::default(),
+            picture: None,
             extra: Map::new(),
         }
     }
@@ -228,6 +233,83 @@ impl Panel {
     }
     pub fn active_mut(&mut self) -> &mut Tab {
         &mut self.tabs.as_mut().unwrap()[self.active_tab_index]
+    }
+    /// Whether a tab shows files from an earlier storage folder, but none shows
+    /// the same category in the current one.
+    fn left_storage(&self, storages: &[PathBuf]) -> bool {
+        let shows = |path: &Path| {
+            self.tabs
+                .iter()
+                .flatten()
+                .any(|tab| !tab.pinned() && same_path(Path::new(&tab.default_folder_path), path))
+        };
+        self.tabs.iter().flatten().any(|tab| {
+            let folder = Path::new(&tab.default_folder_path);
+            let (Some(parent), Some(category)) = (folder.parent(), folder.file_name()) else {
+                return false;
+            };
+            !tab.pinned()
+                && storages[1..]
+                    .iter()
+                    .any(|storage| same_path(storage, parent))
+                && !shows(&storages[0].join(category))
+        })
+    }
+    fn follow_storage(&mut self, storages: &[PathBuf], shown: &mut Vec<PathBuf>) {
+        let active = self.active().tab_id.clone();
+        let mut tabs: Vec<Tab> = Vec::new();
+        for tab in self.tabs.take().unwrap_or_default() {
+            let category = storages.iter().find_map(|storage| {
+                if tab.pinned() {
+                    return None;
+                }
+                let folder = Path::new(&tab.default_folder_path);
+                folder
+                    .parent()
+                    .filter(|parent| same_path(parent, storage))
+                    .and(folder.file_name())
+            });
+            let Some(category) = category else {
+                tabs.push(tab);
+                continue;
+            };
+            let current = storages[0].join(category);
+            let known = |tabs: &[Tab], path: &Path| {
+                tabs.iter()
+                    .any(|tab| same_path(Path::new(&tab.default_folder_path), path))
+            };
+            if known(&tabs, &current) {
+                // Handled together with the first tab of this category.
+                continue;
+            }
+            let mut first = tab.clone();
+            first.folder_path = current.to_string_lossy().into_owned();
+            first.default_folder_path = first.folder_path.clone();
+            tabs.push(first);
+            shown.push(current);
+            for earlier in storages[1..].iter().map(|storage| storage.join(category)) {
+                let filled =
+                    std::fs::read_dir(&earlier).is_ok_and(|mut entries| entries.next().is_some());
+                if filled && !known(&tabs, &earlier) {
+                    let mut old = tab.clone();
+                    old.tab_id = new_id();
+                    old.tab_name = format!(
+                        "{} ({})",
+                        category.to_string_lossy(),
+                        crate::locale::text("earlier files")
+                    );
+                    old.folder_path = earlier.to_string_lossy().into_owned();
+                    old.default_folder_path = old.folder_path.clone();
+                    tabs.push(old);
+                }
+            }
+        }
+        self.active_tab_index = tabs
+            .iter()
+            .position(|tab| tab.tab_id == active)
+            .unwrap_or(0);
+        self.tabs = Some(tabs);
+        self.synchronize();
     }
     pub fn synchronize(&mut self) {
         let tab = self.active().clone();
@@ -353,6 +435,9 @@ pub struct Layout {
     pub name: String,
     pub panels: Vec<Panel>,
     pub appearance: Theme,
+    /// Only if the panels were kept in the grid when the layout was saved.
+    #[serde(rename = "PanelGrid", skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Grid>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -383,6 +468,27 @@ impl Default for SortRule {
             target_panel_name: String::new(),
             extensions: Vec::new(),
             extra: Map::new(),
+        }
+    }
+}
+impl SortRule {
+    /// The visible name. Included rules follow the language until they are renamed.
+    /// The stored name and the target folder stay the same.
+    pub fn label(&self) -> String {
+        let included = self.is_built_in
+            && default_rules()
+                .iter()
+                .any(|rule| rule.rule_id == self.rule_id && rule.rule_name == self.rule_name);
+        if !included {
+            return self.rule_name.clone();
+        }
+        // "Shortcuts" also means keyboard shortcuts, so the rule has its own phrase.
+        let phrase = format!("Rule: {}", self.rule_name);
+        let label = crate::locale::text(&phrase);
+        if label == phrase {
+            crate::locale::text(&self.rule_name)
+        } else {
+            label
         }
     }
 }
@@ -419,6 +525,21 @@ impl Default for Shortcuts {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Places {
+    pub displays: String,
+    pub panels: BTreeMap<String, Place>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "PascalCase")]
+pub struct Place {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "PascalCase")]
 pub struct Settings {
@@ -432,6 +553,18 @@ pub struct Settings {
     pub close_behavior: String,
     pub desktop_auto_sort: AutoSort,
     pub global_shortcuts: Shortcuts,
+    /// Where sorting stores files: the current folder, then earlier ones. It is
+    /// kept at the top level because earlier versions keep unknown values only there.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sort_storage: Vec<String>,
+    /// Panel places for each arrangement of monitors, the one in use first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub panel_places: Vec<Places>,
+    /// How panels are arranged, once this has been chosen.
+    #[serde(rename = "PanelGrid", skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Grid>,
+    /// A double-click on the empty desktop folds the panels opened with a click.
+    pub fold_on_desktop_double_click: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -448,11 +581,193 @@ impl Default for Settings {
             close_behavior: "Minimize".into(),
             desktop_auto_sort: AutoSort::default(),
             global_shortcuts: Shortcuts::default(),
+            sort_storage: Vec::new(),
+            panel_places: Vec::new(),
+            grid: None,
+            fold_on_desktop_double_click: true,
             extra: Map::new(),
         }
     }
 }
 impl Settings {
+    /// Puts the panels where they were with these monitors. Returns whether the
+    /// places are known; otherwise the panels keep the ones they have.
+    pub fn use_displays(&mut self, displays: &str) -> bool {
+        if displays.is_empty() {
+            return false;
+        }
+        let found = self
+            .panel_places
+            .iter()
+            .position(|places| places.displays == displays);
+        // The panels already have the places of the arrangement used last. An
+        // earlier version may have changed them, which must be respected.
+        if found == Some(0) {
+            return true;
+        }
+        if let Some(index) = found {
+            let places = self.panel_places.remove(index);
+            for panel in &mut self.windows {
+                if let Some(place) = places.panels.get(&panel.panel_id) {
+                    panel.left = place.left;
+                    panel.top = place.top;
+                    panel.width = place.width;
+                    panel.expanded_height = place.height;
+                    if !panel.is_collapsed {
+                        panel.height = place.height;
+                    }
+                }
+            }
+            self.panel_places.insert(0, places);
+        } else {
+            self.panel_places.insert(
+                0,
+                Places {
+                    displays: displays.into(),
+                    ..Places::default()
+                },
+            );
+            self.panel_places.truncate(8);
+        }
+        self.remember_places();
+        found.is_some()
+    }
+    /// Notes the current places for the arrangement in use.
+    pub fn remember_places(&mut self) {
+        let Some(places) = self.panel_places.first_mut() else {
+            return;
+        };
+        for panel in &self.windows {
+            places.panels.insert(
+                panel.panel_id.clone(),
+                Place {
+                    left: panel.left,
+                    top: panel.top,
+                    width: panel.width,
+                    height: panel.expanded_height,
+                },
+            );
+        }
+        let layouts = self.layouts.iter().flat_map(|layout| &layout.panels);
+        let kept: HashSet<&String> = self
+            .windows
+            .iter()
+            .chain(layouts)
+            .map(|panel| &panel.panel_id)
+            .collect();
+        for places in &mut self.panel_places {
+            places.panels.retain(|id, _| kept.contains(id));
+        }
+    }
+    /// Every folder that sorting has used, the current one first.
+    pub fn storages(&self) -> Vec<PathBuf> {
+        let standard = crate::config::sort_storage();
+        let mut result: Vec<PathBuf> = Vec::new();
+        for path in self
+            .sort_storage
+            .iter()
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .chain([standard])
+        {
+            if !result.iter().any(|known| same_path(known, &path)) {
+                result.push(path);
+            }
+        }
+        result
+    }
+    /// Names the panels of the included sort rules in the selected language.
+    /// `before` holds the names of the language that was selected until now.
+    /// A name that a panel, a tab or a folder with sorted files uses stays.
+    pub fn name_sort_targets(&mut self, before: &[String]) {
+        self.name_sort_targets_in(before, &self.storages());
+    }
+    fn name_sort_targets_in(&mut self, before: &[String], storages: &[PathBuf]) {
+        let shown: Vec<_> = self
+            .windows
+            .iter()
+            .flat_map(|panel| {
+                std::iter::once(panel.panel_title.to_lowercase()).chain(
+                    panel
+                        .tabs
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|tab| tab.tab_name.to_lowercase()),
+                )
+            })
+            .collect();
+        for (index, standard) in default_rules().into_iter().enumerate() {
+            let Some(rule) = self.desktop_auto_sort.rules.iter_mut().find(|rule| {
+                rule.is_built_in
+                    && rule.rule_id == standard.rule_id
+                    && rule.rule_name == standard.rule_name
+            }) else {
+                continue;
+            };
+            let target = &rule.target_panel_name;
+            if (*target == standard.target_panel_name || before.get(index) == Some(target))
+                && !shown.contains(&target.to_lowercase())
+                && !storages.iter().any(|folder| folder.join(target).exists())
+            {
+                rule.target_panel_name = standard.label();
+            }
+        }
+    }
+    /// Remembers folders that sorting has used according to other settings.
+    pub fn remember_storages(&mut self, other: &Settings) {
+        let mut all = self.storages();
+        for path in other.storages() {
+            if !all.iter().any(|known| same_path(known, &path)) {
+                all.push(path);
+            }
+        }
+        self.set_storages(&all);
+    }
+    fn set_storages(&mut self, all: &[PathBuf]) {
+        self.sort_storage = if all.len() == 1 {
+            Vec::new()
+        } else {
+            all.iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect()
+        };
+    }
+    /// An earlier version sorts into the standard folder and adds panels for it.
+    /// Lets these panels show the chosen folder again.
+    pub fn continue_storage(&mut self) -> Vec<PathBuf> {
+        if self.sort_storage.is_empty() {
+            return Vec::new();
+        }
+        let storages = self.storages();
+        if self
+            .windows
+            .iter()
+            .any(|panel| panel.left_storage(&storages))
+        {
+            self.use_storage(&storages[0])
+        } else {
+            Vec::new()
+        }
+    }
+    /// Stores files in `folder` from the next sort on and moves nothing. Panels
+    /// of sorted files show the new folder and keep the old one in another tab.
+    /// Returns the folders that the panels now show.
+    pub fn use_storage(&mut self, folder: &Path) -> Vec<PathBuf> {
+        let mut all = self.storages();
+        all.retain(|known| !same_path(known, folder));
+        all.insert(0, folder.to_owned());
+        self.set_storages(&all);
+        let mut shown = Vec::new();
+        let layouts = self
+            .layouts
+            .iter_mut()
+            .flat_map(|layout| &mut layout.panels);
+        for panel in self.windows.iter_mut().chain(layouts) {
+            panel.follow_storage(&all, &mut shown);
+        }
+        shown
+    }
     pub fn normalize(&mut self) {
         let mut ids = std::collections::HashSet::new();
         for panel in &mut self.windows {
@@ -467,9 +782,21 @@ impl Settings {
                 panel.normalize();
             }
         }
+        let grids = self.layouts.iter_mut().map(|layout| &mut layout.grid);
+        for grid in grids.chain([&mut self.grid]).flatten() {
+            grid.normalize();
+        }
     }
 }
 
+fn same_path(left: &Path, right: &Path) -> bool {
+    left.as_os_str().eq_ignore_ascii_case(right.as_os_str())
+}
+
+/// The visible names of the included rules in the selected language.
+pub fn rule_labels() -> Vec<String> {
+    default_rules().iter().map(SortRule::label).collect()
+}
 pub fn default_rules() -> Vec<SortRule> {
     [
         ("Folders", ""),
@@ -510,6 +837,61 @@ pub fn default_rules() -> Vec<SortRule> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_background_picture_is_stored_only_when_chosen_and_keeps_unknown_values() {
+        let plain = serde_json::to_value(Panel::default()).unwrap();
+        assert!(plain.get("BackgroundPicture").is_none());
+        let panel: Panel = serde_json::from_value(serde_json::json!({
+            "BackgroundPicture": { "Path": "C:\\a.jpg", "Mode": "tile", "Later": 1 }
+        }))
+        .unwrap();
+        let picture = panel.picture.as_ref().unwrap();
+        assert!(picture.shown() && picture.mode == PictureMode::Tile);
+        assert_eq!((picture.dim, picture.zoom), (50, 100));
+        let stored = serde_json::to_value(&panel).unwrap();
+        assert_eq!(stored["BackgroundPicture"]["Later"], 1);
+        // A kind of picture from a later version falls back to the color.
+        let panel: Panel = serde_json::from_value(serde_json::json!({
+            "BackgroundPicture": { "Path": "C:\\a.jpg", "Mode": "video" }
+        }))
+        .unwrap();
+        assert!(!panel.picture.unwrap().shown());
+    }
+    #[test]
+    fn panels_of_included_rules_follow_the_language_until_they_are_used() {
+        let directory =
+            std::env::temp_dir().join(format!("open-desktop-targets-{}", std::process::id()));
+        std::fs::create_dir_all(directory.join("Videos")).unwrap();
+        let target = |settings: &Settings, index: usize| {
+            settings.desktop_auto_sort.rules[index]
+                .target_panel_name
+                .clone()
+        };
+        let mut settings = Settings {
+            sort_storage: vec![directory.to_string_lossy().into_owned()],
+            ..Settings::default()
+        };
+        settings.windows = vec![Panel {
+            panel_title: "documents".into(),
+            ..Panel::default()
+        }];
+        settings.desktop_auto_sort.rules[3].target_panel_name = "Music".into();
+        crate::locale::configure("de", &directory);
+        settings.name_sort_targets_in(&[], std::slice::from_ref(&directory));
+        assert_eq!(target(&settings, 1), "Bilder");
+        assert_eq!(target(&settings, 7), "Verknüpfungen");
+        // Folders with sorted files, existing panels and own names stay.
+        assert_eq!(target(&settings, 2), "Videos");
+        assert_eq!(target(&settings, 3), "Music");
+        assert_eq!(target(&settings, 4), "Documents");
+        let before = rule_labels();
+        std::fs::create_dir_all(directory.join("Bilder")).unwrap();
+        crate::locale::configure("en", &directory);
+        settings.name_sort_targets_in(&before, std::slice::from_ref(&directory));
+        assert_eq!(target(&settings, 1), "Bilder");
+        assert_eq!(target(&settings, 7), "Shortcuts");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
     #[test]
     fn hidden_tabs_survive_reload_and_active_selection_uses_visible_tabs() {
         let mut panel = Panel {
@@ -626,5 +1008,60 @@ mod tests {
         assert_eq!(saved["Windows"][0]["MetadataWidths"]["name"], 250);
         assert_eq!(saved["Appearance"]["Pattern"], "Dots");
         assert_eq!(saved["AutoCheckUpdates"], true);
+    }
+    #[test]
+    fn every_arrangement_of_monitors_keeps_its_own_places() {
+        let mut settings = Settings::default();
+        let mut panel = Panel::folder(Path::new("C:\\Work"));
+        (panel.left, panel.top) = (2500.0, 700.0);
+        settings.windows.push(panel);
+        assert!(!settings.use_displays("docked"));
+        assert!(!settings.use_displays("notebook"));
+        assert_eq!(settings.windows[0].left, 2500.0);
+        // Moved into view without the second monitor.
+        settings.windows[0].left = 900.0;
+        settings.remember_places();
+        assert!(settings.use_displays("docked"));
+        assert_eq!(settings.windows[0].left, 2500.0);
+
+        // The file keeps everything, also through earlier versions, which know
+        // the field only as one more value at the top level.
+        let saved = serde_json::to_string(&settings).unwrap();
+        let mut read: Settings = serde_json::from_str(&saved).unwrap();
+        read.windows[0].left = 2200.0;
+        assert!(read.use_displays("docked"));
+        assert_eq!(read.windows[0].left, 2200.0);
+        assert!(read.use_displays("notebook"));
+        assert_eq!(read.windows[0].left, 900.0);
+
+        // Nothing is kept for panels that no longer exist.
+        read.windows.clear();
+        read.remember_places();
+        assert!(
+            read.panel_places
+                .iter()
+                .all(|places| places.panels.is_empty())
+        );
+        for number in 0..20 {
+            read.use_displays(&number.to_string());
+        }
+        assert_eq!(read.panel_places.len(), 8);
+    }
+    #[test]
+    fn the_storage_location_is_only_saved_if_it_was_changed() {
+        let mut settings = Settings::default();
+        settings.normalize();
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("SortStorage")
+        );
+        settings.use_storage(Path::new("D:\\Cloud\\Open Desktop"));
+        // Earlier versions keep unknown values only at the top level.
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["SortStorage"][0], "D:\\Cloud\\Open Desktop");
+        let mut read: Settings = serde_json::from_value(saved).unwrap();
+        read.use_storage(&crate::config::sort_storage());
+        assert_eq!(read.storages().len(), 2);
     }
 }

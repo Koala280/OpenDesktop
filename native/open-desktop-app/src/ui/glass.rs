@@ -53,7 +53,39 @@ fn accent_blur(hwnd: HWND, enabled: bool) -> bool {
     }
 }
 
+/// Without transparency effects Windows draws black or gray in place of blurred
+/// glass. The person switches them off in the settings of Windows.
+pub fn unavailable(mode: GlassMode) -> bool {
+    matches!(mode, GlassMode::Frosted | GlassMode::Acrylic) && !transparency()
+}
+fn transparency() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let mut value = 1u32;
+    let mut size = 4u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(),
+            wide("EnableTransparency").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&raw mut value).cast(),
+            &mut size,
+        )
+    };
+    status != 0 || value != 0
+}
+
 pub fn apply(hwnd: HWND, theme: &Theme) {
+    let plain = Theme {
+        glass_mode: GlassMode::Solid,
+        ..theme.clone()
+    };
+    let theme = if unavailable(theme.glass_mode) {
+        &plain
+    } else {
+        theme
+    };
     unsafe {
         let corners = if theme.rounded_corners {
             DWMWCP_ROUND
@@ -107,20 +139,19 @@ pub fn apply(hwnd: HWND, theme: &Theme) {
         );
         WINDOWS.with(|windows| {
             let mut windows = windows.borrow_mut();
-            if enabled {
+            // Windows keeps blending by alpha after glass was switched off. GDI
+            // leaves alpha at zero, which made dark text on light panels vanish.
+            let alpha = if enabled {
+                ((theme.glass_opacity.clamp(10, 100) as u32 * 255 + 50) / 100) as u8
+            } else {
+                255
+            };
+            {
                 let backgrounds =
                     with_palette(hwnd, |p| [p.background, p.surface, p.hover, p.selected]).map(
                         |color| ((color & 255) << 16) | (color & 0xff00) | ((color >> 16) & 255),
                     );
-                windows.insert(
-                    hwnd as usize,
-                    Paint {
-                        alpha: ((theme.glass_opacity.clamp(10, 100) as u32 * 255 + 50) / 100) as u8,
-                        backgrounds,
-                    },
-                );
-            } else {
-                windows.remove(&(hwnd as usize));
+                windows.insert(hwnd as usize, Paint { alpha, backgrounds });
             }
         });
         RedrawWindow(
@@ -190,5 +221,37 @@ mod tests {
             .pixel(0x101820),
             0xff101820
         );
+    }
+    #[test]
+    fn panels_without_glass_stay_opaque() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                0,
+                wide("STATIC").as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                20,
+                20,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            for glass_mode in [GlassMode::Clear, GlassMode::Solid] {
+                apply(
+                    hwnd,
+                    &Theme {
+                        glass_mode,
+                        ..Theme::default()
+                    },
+                );
+            }
+            let paint = for_window(hwnd).expect("pixels need an alpha value");
+            assert_eq!(paint.pixel(0x182237), 0xff182237);
+            release(hwnd);
+            DestroyWindow(hwnd);
+        }
     }
 }

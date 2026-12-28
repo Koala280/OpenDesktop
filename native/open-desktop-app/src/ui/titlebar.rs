@@ -97,21 +97,43 @@ pub(super) fn paint(hwnd: HWND, dc: HDC, bounds: RECT) {
             },
             p.border,
         );
-        let icon = RECT {
-            left: s(20),
-            top: s(10),
-            right: s(48),
-            bottom: s(38),
+        // A private-use font glyph can turn into a missing-character box.
+        // Select the embedded frame closest to this monitor's physical size.
+        let side = s(32);
+        let icon = unsafe {
+            LoadImageW(
+                GetModuleHandleW(null()),
+                1usize as _,
+                IMAGE_ICON,
+                side,
+                side,
+                LR_DEFAULTCOLOR,
+            )
         };
-        chrome::rounded(dc, &icon, s(10), p.accent, p.accent);
-        chrome::label(
-            dc,
-            "\u{e8a9}",
-            icon,
-            chrome::font(hwnd, 3),
-            p.background,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        if !icon.is_null() {
+            unsafe {
+                DrawIconEx(dc, s(18), s(8), icon, side, side, 0, null_mut(), DI_NORMAL);
+                DestroyIcon(icon);
+            }
+        } else {
+            // The window class owns its fallback icon.
+            let fallback = unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) } as HICON;
+            if !fallback.is_null() {
+                unsafe {
+                    DrawIconEx(
+                        dc,
+                        s(18),
+                        s(8),
+                        fallback,
+                        side,
+                        side,
+                        0,
+                        null_mut(),
+                        DI_NORMAL,
+                    );
+                }
+            }
+        }
         chrome::label(
             dc,
             crate::APP_NAME,

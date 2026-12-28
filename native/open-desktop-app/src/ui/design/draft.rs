@@ -51,6 +51,7 @@ impl Draft {
             panel.appearance_overrides = original.appearance_overrides.clone();
             panel.header_style = original.header_style;
             panel.preset_name = original.preset_name.clone();
+            panel.picture = original.picture.clone();
             layout_builder::copy_legacy(panel, original);
         } else {
             self.settings.appearance = self.original.appearance.clone();
@@ -84,6 +85,11 @@ impl Draft {
             self.values[index] = value;
         }
     }
+    pub fn value(&self, key: &str) -> Option<&str> {
+        (0..self.values.len())
+            .find(|i| self.editor.key(*i) == key)
+            .map(|i| self.values[i].as_str())
+    }
     pub fn preset(&mut self, index: usize) {
         let colors = PALETTES[index.min(PALETTES.len() - 1)].1;
         for (key, value) in ["background", "header", "text", "muted", "accent"]
@@ -95,7 +101,7 @@ impl Draft {
     }
 }
 
-pub(super) const PALETTES: &[(&str, [&str; 5])] = &[
+pub(in crate::ui) const PALETTES: &[(&str, [&str; 5])] = &[
     (
         "Midnight",
         ["#11151F", "#1B2231", "#EFF2FA", "#9CA9BD", "#A5B4FC"],

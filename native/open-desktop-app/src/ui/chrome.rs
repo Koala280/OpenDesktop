@@ -16,7 +16,7 @@ const FONTS: windows_core::PCWSTR = windows_core::w!("ODFonts");
 const HOVER: windows_core::PCWSTR = windows_core::w!("ODHover");
 const SEARCH_HOVER_BLOCKED: windows_core::PCWSTR = windows_core::w!("ODSearchBlock");
 const ROW_IMAGES: windows_core::PCWSTR = windows_core::w!("ODRows");
-struct Fonts([HFONT; 7]);
+struct Fonts([HFONT; 8]);
 impl Drop for Fonts {
     fn drop(&mut self) {
         for font in self.0 {
@@ -61,6 +61,28 @@ pub(super) fn create_font(family: &str, size: f64, weight: i32, dpi: u32) -> HFO
         )
     }
 }
+/// The native list decides with this font where a name below an icon breaks into
+/// another line, which decides how much of it can be clicked. DirectWrite draws
+/// the names somewhat wider and in less space, so without the added width the
+/// native list would expect fewer lines than there are.
+fn widened(font: HFONT) -> HFONT {
+    unsafe {
+        let mut metrics = TEXTMETRICW::default();
+        let dc = GetDC(null_mut());
+        let old = SelectObject(dc, font as _);
+        GetTextMetricsW(dc, &mut metrics);
+        SelectObject(dc, old);
+        ReleaseDC(null_mut(), dc);
+        let mut description = LOGFONTW::default();
+        GetObjectW(
+            font as _,
+            std::mem::size_of::<LOGFONTW>() as i32,
+            (&mut description as *mut LOGFONTW).cast(),
+        );
+        description.lfWidth = (metrics.tmAveCharWidth * 6 + 4) / 5;
+        CreateFontIndirectW(&description)
+    }
+}
 pub(super) fn font(hwnd: HWND, kind: usize) -> HFONT {
     let mut pointer = unsafe { GetPropW(hwnd, FONTS.as_ptr()) } as *mut Fonts;
     if pointer.is_null() {
@@ -79,12 +101,14 @@ pub(super) fn font(hwnd: HWND, kind: usize) -> HFONT {
         .map(|(size, weight, face)| {
             create_font(face, size, weight, unsafe { GetDpiForWindow(hwnd) })
         });
+        let [a, b, c, d, e, names, f] = fonts;
+        let fonts = [a, b, c, d, e, names, f, widened(names)];
         pointer = Box::into_raw(Box::new(Fonts(fonts)));
         unsafe {
             SetPropW(hwnd, FONTS.as_ptr(), pointer.cast());
         }
     }
-    unsafe { (*pointer).0[kind.min(6)] }
+    unsafe { (*pointer).0[kind.min(7)] }
 }
 pub(super) fn release(hwnd: HWND) {
     let pointer = unsafe { RemovePropW(hwnd, FONTS.as_ptr()) } as *mut Fonts;
@@ -174,6 +198,36 @@ pub(super) fn rounded_offset(
     }
 }
 pub(super) fn label(dc: HDC, value: &str, mut rect: RECT, font: HFONT, color: u32, flags: u32) {
+    // A symbol font may be unavailable on a reduced Windows installation.
+    // Probe only single private-use characters, never user text runs.
+    if let (3, Some(ch @ '\u{e000}'..='\u{f8ff}')) = (value.len(), value.chars().next()) {
+        unsafe {
+            let old = SelectObject(dc, font);
+            let mut glyph = 0u16;
+            let count =
+                GetGlyphIndicesW(dc, &(ch as u16), 1, &mut glyph, GGI_MARK_NONEXISTING_GLYPHS);
+            SelectObject(dc, old);
+            if count != 1 || matches!(glyph, 0 | 0xffff) {
+                let mut lf = LOGFONTW::default();
+                if GetObjectW(
+                    font,
+                    std::mem::size_of_val(&lf) as i32,
+                    (&mut lf as *mut LOGFONTW).cast(),
+                ) != 0
+                {
+                    let alternative =
+                        create_font("Segoe Fluent Icons", lf.lfHeight.abs() as f64, 400, 96);
+                    if !alternative.is_null() {
+                        let drawn = text_render::draw(dc, value, rect, alternative, color, flags);
+                        DeleteObject(alternative);
+                        if drawn {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
     if text_render::draw(dc, value, rect, font, color, flags) {
         return;
     }
@@ -439,7 +493,8 @@ pub(super) fn header_layout(hwnd: HWND, width: i32) -> HeaderLayout {
 pub(super) fn frame(hwnd: HWND, print: Option<HDC>) {
     paint(hwnd, print, |dc, bounds| {
         with_palette(hwnd, |p| {
-            fill(dc, &bounds, p.background);
+            backdrop::request(hwnd);
+            backdrop::fill(hwnd, hwnd, dc, &bounds, p.background);
             let w = bounds.right * 96 / unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
             if panel(hwnd) {
                 let (multiple, collapsed, alignment) = VIEWS.with(|views| {
@@ -1236,6 +1291,10 @@ fn search_contains(hwnd: HWND, point: POINT) -> bool {
             ) != 0
         }
 }
+/// A search with text stays open, so that its results can be reached.
+fn search_in_use(hwnd: HWND) -> bool {
+    !text(control(hwnd, SEARCH)).trim().is_empty()
+}
 pub(super) fn search_mouse_leave(hwnd: HWND) {
     let opened = VIEWS.with(|views| {
         views
@@ -1253,7 +1312,7 @@ pub(super) fn search_mouse_leave(hwnd: HWND) {
         }
         ScreenToClient(hwnd, &mut point);
     }
-    if !search_contains(hwnd, point) {
+    if !search_contains(hwnd, point) && !search_in_use(hwnd) {
         emit(Event::SearchVisibility(hwnd as usize, false));
     }
 }
@@ -1374,7 +1433,7 @@ unsafe extern "system" fn search_proc(
     }
     if matches!(message, WM_SETFOCUS | WM_KILLFOCUS) {
         invalidate_header(unsafe { GetParent(hwnd) });
-        if message == WM_KILLFOCUS {
+        if message == WM_KILLFOCUS && !search_in_use(unsafe { GetParent(hwnd) }) {
             emit(Event::SearchVisibility(
                 unsafe { GetParent(hwnd) } as usize,
                 false,
@@ -1415,6 +1474,20 @@ unsafe extern "system" fn search_proc(
         }
     }
     result
+}
+/// Scroll bars drawn by Windows, matching light and dark colors.
+pub(super) fn theme_scrollbars(control: HWND) {
+    let light = with_palette(control, |p| {
+        (p.background & 255) + ((p.background >> 8) & 255) + ((p.background >> 16) & 255) >= 384
+    });
+    let name = if light {
+        "Explorer"
+    } else {
+        "DarkMode_Explorer"
+    };
+    unsafe {
+        SetWindowTheme(control, wide(name).as_ptr(), null());
+    }
 }
 pub(super) fn setup_list(list: HWND, parent: HWND, main: bool) {
     unsafe {
@@ -1563,7 +1636,9 @@ pub(super) fn paint_icon_list(parent: HWND, print: Option<HDC>) {
         // Clear the entire damaged area, including gaps left by old columns.
         // Present background, icons and text in one buffer instead of letting
         // native erasure and custom post-paint expose intermediate frames.
-        with_palette(parent, |p| fill(dc, &bounds, p.background));
+        with_palette(parent, |p| {
+            backdrop::fill(parent, list, dc, &bounds, p.background)
+        });
         draw_icon_grid(parent, dc);
         empty(list, parent, dc);
         if let Some(area) = marquee::rectangle(list) {
@@ -1578,6 +1653,27 @@ pub(super) fn paint_icon_list(parent: HWND, print: Option<HDC>) {
             });
         }
     });
+}
+/// Where the name of an icon is drawn within its cell: up to two lines.
+pub(super) fn icon_label(hwnd: HWND, cell: &RECT, width: i32) -> RECT {
+    let padding = content_scale(hwnd, 5);
+    let top = cell.top + padding + images::spec(hwnd).edge + content_scale(hwnd, 6);
+    let mut metrics = TEXTMETRICW::default();
+    unsafe {
+        let dc = GetDC(hwnd);
+        let old = SelectObject(dc, font(hwnd, 5) as _);
+        GetTextMetricsW(dc, &mut metrics);
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+    }
+    let line = metrics.tmHeight + metrics.tmExternalLeading;
+    RECT {
+        left: cell.left + padding,
+        right: cell.left + width - padding,
+        top,
+        // The native list only knows two lines. A third one could not be clicked.
+        bottom: (cell.bottom - padding).min(top + line * 5 / 2),
+    }
 }
 fn draw_icon_grid(hwnd: HWND, dc: HDC) {
     let list = control(hwnd, LIST);
@@ -1616,7 +1712,6 @@ fn draw_icon_grid(hwnd: HWND, dc: HDC) {
         let end = (start + visible_rows.max(1) as usize * columns).min(rows.len());
         let spec = images::spec(hwnd);
         let padding = content_scale(hwnd, 5);
-        let label_gap = content_scale(hwnd, 6);
         let label_font = font(hwnd, 5);
         let hot_item = GetPropW(list, wide("ODRowHot").as_ptr()) as usize;
         with_palette(hwnd, |p| {
@@ -1667,12 +1762,7 @@ fn draw_icon_grid(hwnd: HWND, dc: HDC) {
                 }
                 let top = rect.top + padding;
                 images::paint(hwnd, row, dc, rect.left + (width - spec.edge) / 2, top);
-                let label_rect = RECT {
-                    left: rect.left + padding,
-                    right: rect.right - padding,
-                    top: top + spec.edge + label_gap,
-                    bottom: rect.bottom - padding,
-                };
+                let label_rect = icon_label(hwnd, &rect, width);
                 label(
                     dc,
                     &String::from_utf16_lossy(&row.name),
@@ -1884,6 +1974,7 @@ fn empty(list: HWND, parent: HWND, dc: HDC) {
                 (
                     v.is_main,
                     v.loaded,
+                    v.failed,
                     v.searching,
                     v.photos,
                     v.kind.clone(),
@@ -1891,11 +1982,19 @@ fn empty(list: HWND, parent: HWND, dc: HDC) {
                 )
             })
     });
-    let Some((main, loaded, searching, photos, kind, parent_row)) = info else {
+    let Some((main, loaded, failed, searching, photos, kind, parent_row)) = info else {
         return;
     };
     let (title, hint, icon) = if !loaded {
         ("Loading…", "", "\u{e895}")
+    } else if failed && kind == "RecycleBin" {
+        ("The Recycle Bin is not available", "", "\u{e74d}")
+    } else if failed {
+        (
+            "This folder is not available",
+            "It appears here again as soon as Windows can open it.",
+            "\u{e783}",
+        )
     } else if searching {
         ("No results", "Try a different search term.", "\u{e721}")
     } else if main {
@@ -1956,7 +2055,7 @@ fn empty(list: HWND, parent: HWND, dc: HDC) {
                     content.top = content.top.max(row.bottom);
                 }
             }
-            fill(dc, &content, p.background);
+            backdrop::fill(parent, list, dc, &content, p.background);
             let top = top.max(content.top + scale(parent, 12));
             let badge = RECT {
                 left: center - scale(parent, 24),

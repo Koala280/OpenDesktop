@@ -1,17 +1,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod backup;
 mod config;
+mod desktop_icons;
+mod desktop_items;
+mod grid;
 mod index;
 mod locale;
 mod metadata;
 mod model;
+mod picture;
+mod push;
+mod settle;
 mod shell;
+mod snap;
 mod sort;
 mod startup;
 mod text_encoding;
 mod ui;
 mod update;
+mod watcher;
 mod worker;
 
 const APP_NAME: &str = "Open Desktop";
@@ -60,6 +69,13 @@ fn start() -> Result<(), String> {
         let enabled = match args.next().as_deref().and_then(|arg| arg.to_str()) {
             Some("enable") => true,
             Some("disable") => false,
+            // Used by the uninstaller. An earlier program in the same folder
+            // rejects it here without a message box, which could block Setup.
+            Some("return-desktop-items") if args.len() == 0 => {
+                let store = config::Store::new(None);
+                let mut settings = store.load(true)?;
+                std::process::exit(ui::return_desktop_items(&store, &mut settings)?);
+            }
             _ => return Err("--configure-startup requires enable or disable".into()),
         };
         if args.next().is_some() {
@@ -111,7 +127,24 @@ fn start() -> Result<(), String> {
     }
     let import = path.is_none();
     let store = config::Store::new(path);
-    let mut settings = store.load(import)?;
+    let (mut settings, recovery) = store.open(import)?;
+    if let Some(recovery) = recovery {
+        locale::configure(&settings.language, &store.data.join("Languages"));
+        let text = locale::text(if recovery.found {
+            "The settings file was damaged. The last good state was loaded instead. Newer changes may be missing. The damaged file was kept as:"
+        } else {
+            "The settings file was damaged and no earlier state was found. The program starts with default settings. The damaged file was kept as:"
+        });
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                std::ptr::null_mut(),
+                shell::wide(format!("{text}\n{}", recovery.damaged.display())).as_ptr(),
+                shell::wide(APP_NAME).as_ptr(),
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                    | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+            );
+        }
+    }
     if uninstall {
         std::process::exit(ui::restore_before_uninstall(
             &store,

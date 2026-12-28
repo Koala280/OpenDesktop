@@ -43,6 +43,8 @@ Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
+german.UninstallItemsKept=Einige Symbole konnten nicht auf den Desktop zurückgelegt werden. Sie liegen weiterhin im Speicherort von Open Desktop, normalerweise hier:%n%n%1
+english.UninstallItemsKept=Some icons could not be returned to the desktop. They are still in the storage location of Open Desktop, usually here:%n%n%1
 german.UninstallRestoreBackup=Es gibt Sicherungen von Open Desktop. Möchten Sie vor der Deinstallation ein Backup wiederherstellen?%n%nSie können anschließend ein Backup auswählen. Einstellungen und gesicherte Desktop-Elemente werden wiederhergestellt; danach wird Open Desktop deinstalliert. Die Backup-Archive bleiben erhalten.%n%nJa: Backup auswählen und wiederherstellen%nNein: Ohne Wiederherstellung deinstallieren%nAbbrechen: Deinstallation abbrechen
 english.UninstallRestoreBackup=Open Desktop backups are available. Would you like to restore a backup before uninstalling?%n%nYou can choose a backup next. Settings and backed-up desktop items will be restored, then Open Desktop will be uninstalled. Backup archives will be kept.%n%nYes: Choose and restore a backup%nNo: Uninstall without restoring%nCancel: Cancel uninstall
 german.UninstallRestoreFailed=Die Wiederherstellung konnte nicht abgeschlossen werden. Die Deinstallation wurde abgebrochen. Ihre Backups bleiben erhalten.
@@ -320,11 +322,30 @@ begin
   end;
 end;
 
+procedure ReturnDesktopItems();
+var
+  ResultCode: Integer;
+  Folder: String;
+begin
+  if not Exec(ExpandConstant('{app}\') + InstalledExeName(''), '--configure-startup return-desktop-items',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    ResultCode := 1;
+  end;
+  { An earlier version of the program does not know the command and returns 1. }
+  Folder := ExpandConstant('{localappdata}\DesktopPlus\AutoSortStorage\.DesktopItems');
+  if (ResultCode <> 0) and ((ResultCode <> 1) or DirExists(Folder)) and not UninstallSilent then
+  begin
+    MsgBox(FmtMessage(CustomMessage('UninstallItemsKept'), [Folder]), mbInformation, MB_OK);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
     OfferUninstallBackupRestore();
+    ReturnDesktopItems();
     ConfigureStartup(False);
   end;
   if CurUninstallStep = usPostUninstall then

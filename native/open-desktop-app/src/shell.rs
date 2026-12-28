@@ -20,11 +20,9 @@ pub fn error_text() -> String {
     std::io::Error::last_os_error().to_string()
 }
 
-pub fn desktop() -> PathBuf {
+pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut path = null_mut();
-    if unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, 0, null_mut(), &mut path) } >= 0
-        && !path.is_null()
-    {
+    if unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut path) } >= 0 && !path.is_null() {
         let mut length = 0;
         unsafe {
             while *path.add(length) != 0 {
@@ -35,13 +33,18 @@ pub fn desktop() -> PathBuf {
         unsafe {
             CoTaskMemFree(path.cast());
         }
-        result
+        Some(result)
     } else {
+        None
+    }
+}
+pub fn desktop() -> PathBuf {
+    known_folder(&FOLDERID_Desktop).unwrap_or_else(|| {
         std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
             .unwrap_or_default()
             .join("Desktop")
-    }
+    })
 }
 
 pub fn open(owner: HWND, path: &Path) -> Result<(), String> {
@@ -94,10 +97,26 @@ pub fn choose_folder(owner: HWND) -> Result<Option<PathBuf>, String> {
     choose_path(owner, true)
 }
 pub fn choose_path(owner: HWND, folder: bool) -> Result<Option<PathBuf>, String> {
+    choose(owner, folder, None)
+}
+pub fn choose_picture(owner: HWND) -> Result<Option<PathBuf>, String> {
+    choose(
+        owner,
+        false,
+        Some((
+            &crate::locale::text("Pictures"),
+            "*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp;*.tif;*.tiff;*.heic",
+        )),
+    )
+}
+fn choose(
+    owner: HWND,
+    folder: bool,
+    filter: Option<(&str, &str)>,
+) -> Result<Option<PathBuf>, String> {
     use windows::{
         Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
         Win32::UI::Shell::*,
-        core::Interface,
     };
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
@@ -112,6 +131,60 @@ pub fn choose_path(owner: HWND, folder: bool) -> Result<Option<PathBuf>, String>
                     | FOS_PATHMUSTEXIST,
             )
             .map_err(|e| e.to_string())?;
+        if let Some((name, pattern)) = filter {
+            let (name, pattern) = (wide(name), wide(pattern));
+            dialog
+                .SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+                    pszName: windows::core::PCWSTR(name.as_ptr()),
+                    pszSpec: windows::core::PCWSTR(pattern.as_ptr()),
+                }])
+                .map_err(|e| e.to_string())?;
+        }
+        shown(owner, &dialog)
+    }
+}
+
+/// Asks where to save a new file. Windows asks before an existing one is replaced.
+pub fn choose_new_file(
+    owner: HWND,
+    name: &str,
+    kind: &str,
+    extension: &str,
+) -> Result<Option<PathBuf>, String> {
+    use windows::{
+        Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+        Win32::UI::Shell::*,
+        core::PCWSTR,
+    };
+    let (name, kind) = (wide(name), wide(kind));
+    let (extension, pattern) = (wide(extension), wide(format!("*.{extension}")));
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| e.to_string())?;
+        dialog
+            .SetOptions(FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
+            .map_err(|e| e.to_string())?;
+        dialog
+            .SetFileTypes(&[Common::COMDLG_FILTERSPEC {
+                pszName: PCWSTR(kind.as_ptr()),
+                pszSpec: PCWSTR(pattern.as_ptr()),
+            }])
+            .map_err(|e| e.to_string())?;
+        dialog
+            .SetDefaultExtension(PCWSTR(extension.as_ptr()))
+            .map_err(|e| e.to_string())?;
+        dialog
+            .SetFileName(PCWSTR(name.as_ptr()))
+            .map_err(|e| e.to_string())?;
+        shown(owner, &dialog)
+    }
+}
+/// Shows a file dialog. Nothing is returned when it was cancelled.
+unsafe fn shown(
+    owner: HWND,
+    dialog: &windows::Win32::UI::Shell::IFileDialog,
+) -> Result<Option<PathBuf>, String> {
+    unsafe {
         if let Err(error) = dialog.Show(Some(windows::Win32::Foundation::HWND(owner))) {
             if error.code().0 as u32 == 0x800704c7 {
                 return Ok(None);
@@ -120,11 +193,10 @@ pub fn choose_path(owner: HWND, folder: bool) -> Result<Option<PathBuf>, String>
         }
         let item = dialog.GetResult().map_err(|e| e.to_string())?;
         let text = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
+            .GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH)
             .map_err(|e| e.to_string())?;
         let result = PathBuf::from(OsString::from_wide(text.as_wide()));
         windows::Win32::System::Com::CoTaskMemFree(Some(text.as_ptr().cast()));
-        let _ = dialog.cast::<IFileDialog>();
         Ok(Some(result))
     }
 }
@@ -154,10 +226,15 @@ pub fn transfer(
         operation
             .SetOwnerWindow(windows::Win32::Foundation::HWND(owner))
             .map_err(|e| e.to_string())?;
-        // Keep Windows' conflict/permission dialogs and undo/recycle behavior.
+        // Keep Windows' conflict/permission dialogs and undo/recycle behavior. Ask
+        // before deleting for good where no Recycle Bin exists.
         operation
             .SetOperationFlags(
-                FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOFX_ADDUNDORECORD | FOFX_RECYCLEONDELETE,
+                FOF_ALLOWUNDO
+                    | FOF_NOCONFIRMMKDIR
+                    | FOF_WANTNUKEWARNING
+                    | FOFX_ADDUNDORECORD
+                    | FOFX_RECYCLEONDELETE,
             )
             .map_err(|e| e.to_string())?;
         let target: Option<IShellItem> = destination
@@ -198,6 +275,9 @@ pub fn transfer(
 }
 
 pub fn clipboard_set(owner: HWND, paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
     let mut names: Vec<u16> = paths.iter().flat_map(wide).collect();
     names.push(0);
     let size = std::mem::size_of::<DROPFILES>() + names.len() * 2;
@@ -451,6 +531,92 @@ fn shortcut_image_target(path: &Path) -> Option<PathBuf> {
         (length != 0 && target.exists()).then_some(target)
     }
 }
+/// Where a shortcut leads, without searching for it or asking the network.
+pub struct ShortcutTarget {
+    /// Empty for apps from the Microsoft Store.
+    pub path: String,
+    pub arguments: String,
+    pub folder: bool,
+}
+pub fn shortcut_target(path: &Path) -> Option<ShortcutTarget> {
+    use windows::{
+        Win32::{
+            Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW},
+            System::Com::*,
+            UI::Shell::*,
+        },
+        core::{Interface, PCWSTR},
+    };
+    let text = |value: &[u16]| {
+        let length = value.iter().position(|v| *v == 0).unwrap_or(value.len());
+        String::from_utf16_lossy(&value[..length])
+    };
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        file.Load(PCWSTR(wide(path).as_ptr()), STGM_READ).ok()?;
+        let (mut target, mut arguments) = (vec![0u16; 32768], vec![0u16; 32768]);
+        // The attributes are the ones remembered in the shortcut.
+        let mut found = WIN32_FIND_DATAW::default();
+        let _ = link.GetPath(&mut target, &mut found, SLGP_RAWPATH.0 as u32);
+        let _ = link.GetArguments(&mut arguments);
+        Some(ShortcutTarget {
+            path: text(&target),
+            arguments: text(&arguments),
+            folder: found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+        })
+    }
+}
+/// The shell sometimes answers with a generic icon for an internet shortcut,
+/// although the shortcut names an existing icon file. Read that file directly.
+fn internet_shortcut_icon(path: &Path, edge: i32) -> Option<Icon> {
+    use windows::{Win32::UI::Shell::SHDefExtractIconW, core::PCWSTR};
+    use windows_sys::Win32::System::WindowsProgramming::{
+        GetPrivateProfileIntW, GetPrivateProfileStringW,
+    };
+    use windows_sys::w;
+    if !path.extension()?.eq_ignore_ascii_case("url") {
+        return None;
+    }
+    let shortcut = wide(path);
+    let section = w!("InternetShortcut");
+    let mut file = vec![0u16; 32768];
+    unsafe {
+        let length = GetPrivateProfileStringW(
+            section,
+            w!("IconFile"),
+            null(),
+            file.as_mut_ptr(),
+            file.len() as u32,
+            shortcut.as_ptr(),
+        );
+        let file = from_wide(&file[..length as usize]);
+        if !file.is_absolute() || !file.is_file() {
+            return None;
+        }
+        let index = GetPrivateProfileIntW(section, w!("IconIndex"), 0, shortcut.as_ptr());
+        let mut icon = Default::default();
+        SHDefExtractIconW(
+            PCWSTR(wide(&file).as_ptr()),
+            index as i32,
+            0,
+            Some(&mut icon),
+            None,
+            edge as u32,
+        )
+        .ok()
+        .ok()?;
+        (!icon.is_invalid()).then_some(Icon(icon))
+    }
+}
+struct Icon(windows::Win32::UI::WindowsAndMessaging::HICON);
+impl Drop for Icon {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyIcon(self.0.0 as _);
+        }
+    }
+}
 pub fn image(path: &Path, spec: ImageSpec) -> Option<Bitmap> {
     use windows::{
         Win32::{
@@ -462,43 +628,44 @@ pub fn image(path: &Path, spec: ImageSpec) -> Option<Bitmap> {
     };
     use windows_sys::Win32::Graphics::Gdi::*;
     unsafe {
-        // Ask the shell for the original shortcut/application image at a larger
-        // resolution, then downsample once to the current zoom and monitor DPI.
-        let target = shortcut_image_target(path);
-        let path = target.as_deref().unwrap_or(path);
-        let factory: IShellItemImageFactory =
-            SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None).ok()?;
-        let flags = if spec.thumbnail {
-            SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK | SIIGBF_CROPTOSQUARE
-        } else {
-            SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK
-        };
         let requested = (spec.edge * 2).clamp(32, 1024);
-        let source = Bitmap(
-            factory
-                .GetImage(
-                    SIZE {
-                        cx: requested,
-                        cy: requested,
-                    },
-                    flags,
-                )
-                .ok()?
-                .0 as isize,
-        );
         let wic: IWICImagingFactory = windows::Win32::System::Com::CoCreateInstance(
             &CLSID_WICImagingFactory,
             None,
             windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
         )
         .ok()?;
-        let bitmap = wic
-            .CreateBitmapFromHBITMAP(
+        // Windows picks the image nearest to the requested size, which can be a
+        // small one. Ask for the best image unless the icon is drawn small.
+        let icon_size = if spec.edge > 32 { 256 } else { requested };
+        // WIC may keep reading the shell bitmap, so it has to outlive the scaling.
+        let source;
+        let bitmap = if let Some(icon) = internet_shortcut_icon(path, icon_size) {
+            wic.CreateBitmapFromHICON(icon.0).ok()?
+        } else {
+            // Ask the shell for the original shortcut/application image at a larger
+            // resolution, then downsample once to the current zoom and monitor DPI.
+            let target = shortcut_image_target(path);
+            let path = target.as_deref().unwrap_or(path);
+            let factory: IShellItemImageFactory =
+                SHCreateItemFromParsingName(PCWSTR(wide(path).as_ptr()), None).ok()?;
+            let flags = if spec.thumbnail {
+                SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK | SIIGBF_CROPTOSQUARE
+            } else {
+                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK
+            };
+            let size = SIZE {
+                cx: requested,
+                cy: requested,
+            };
+            source = Bitmap(factory.GetImage(size, flags).ok()?.0 as isize);
+            wic.CreateBitmapFromHBITMAP(
                 G::HBITMAP(source.0 as _),
                 G::HPALETTE::default(),
                 WICBitmapUsePremultipliedAlpha,
             )
-            .ok()?;
+            .ok()?
+        };
         let mut width = 0;
         let mut height = 0;
         bitmap.GetSize(&mut width, &mut height).ok()?;
@@ -732,5 +899,16 @@ pub fn drag_out(
             windows::Win32::System::Com::CoTaskMemFree(Some(pidl.cast()));
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn copying_nothing_keeps_the_clipboard() {
+        let before = unsafe { GetClipboardSequenceNumber() };
+        clipboard_set(null_mut(), &[], false).unwrap();
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
     }
 }

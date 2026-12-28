@@ -10,6 +10,18 @@ pub enum Input {
     Check(String, bool),
     Choice(String, Vec<String>, usize),
     Action(String, u16),
+    /// One line that only explains something.
+    Note(String),
+}
+impl Input {
+    /// The space the field takes, including the gap below.
+    fn height(&self) -> i32 {
+        match self {
+            Input::Note(..) => 30,
+            Input::Check(..) | Input::Action(..) => 56,
+            _ => 88,
+        }
+    }
 }
 pub struct Page {
     pub name: &'static str,
@@ -33,6 +45,23 @@ struct State<'a> {
     embedded: Option<u16>,
     title: String,
     subtitle: String,
+    accept: &'static str,
+}
+impl State<'_> {
+    /// Nothing can be entered, so there is nothing to save or cancel.
+    fn read_only(&self) -> bool {
+        self.fields
+            .iter()
+            .all(|field| matches!(field, Input::Action(..) | Input::Note(..)))
+    }
+}
+/// The line below the title of a page in the main window.
+fn embedded_subtitle(command: Option<u16>) -> String {
+    if command == Some(HELP) {
+        format!("{} {}", crate::APP_NAME, env!("OPEN_DESKTOP_VERSION"))
+    } else {
+        crate::locale::text("Make it work your way.")
+    }
 }
 fn state(hwnd: HWND) -> *mut State<'static> {
     unsafe { GetPropW(hwnd, STATE.as_ptr()) as _ }
@@ -43,6 +72,7 @@ pub fn embed(
     command: u16,
     title: &'static str,
     fields: Vec<Input>,
+    accept: &'static str,
     validate: impl Fn(&[String]) -> Result<(), String> + 'static,
 ) -> Result<HWND, String> {
     let count = fields.len();
@@ -58,7 +88,8 @@ pub fn embed(
         validator: Box::new(validate),
         embedded: Some(command),
         title: crate::locale::text(title),
-        subtitle: crate::locale::text("Make it work your way."),
+        subtitle: embedded_subtitle(Some(command)),
+        accept,
     });
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -93,6 +124,21 @@ pub fn embed(
         Ok(hwnd)
     }
 }
+/// Changes the texts that are in the fields, also those that are not saved yet.
+pub fn rewrite(hwnd: HWND, change: impl Fn(&str) -> String) {
+    let pointer = state(hwnd);
+    if pointer.is_null() {
+        return;
+    }
+    let count = unsafe { (*pointer).fields.len() };
+    for index in 0..count as i32 {
+        let field = control(control(hwnd, BODY), 1000 + index);
+        let (before, after) = (text(field), change(&text(field)));
+        if before != after {
+            set_text(field, &after);
+        }
+    }
+}
 pub fn status(hwnd: HWND, caption: &str) {
     set_text(control(hwnd, 802), &crate::locale::text(caption));
 }
@@ -122,6 +168,7 @@ pub fn restyle(hwnd: HWND) {
     }
     chrome::restyle(hwnd);
     chrome::restyle(control(hwnd, BODY));
+    chrome::theme_scrollbars(control(hwnd, BODY));
     layout_form(hwnd);
 }
 pub fn relabel(hwnd: HWND) {
@@ -131,7 +178,7 @@ pub fn relabel(hwnd: HWND) {
     }
     let data = unsafe { &mut *pointer };
     data.title = crate::locale::text(data.pages[0].0);
-    data.subtitle = crate::locale::text("Make it work your way.");
+    data.subtitle = embedded_subtitle(data.embedded);
     let body = control(hwnd, BODY);
     for (i, field) in data.fields.iter().enumerate() {
         let input = control(body, 1000 + i as i32);
@@ -139,7 +186,7 @@ pub fn relabel(hwnd: HWND) {
             Input::Text(label, _) | Input::Folder(label, _) => {
                 set_text(control(body, 2000 + i as i32), &crate::locale::text(label));
             }
-            Input::Check(label, _) | Input::Action(label, _) => {
+            Input::Check(label, _) | Input::Action(label, _) | Input::Note(label) => {
                 set_text(input, &crate::locale::text(label));
             }
             Input::Choice(label, choices, _) => unsafe {
@@ -158,7 +205,7 @@ pub fn relabel(hwnd: HWND) {
             },
         }
     }
-    set_text(control(hwnd, IDOK), &crate::locale::text("Save"));
+    set_text(control(hwnd, IDOK), &crate::locale::text(data.accept));
     set_text(control(hwnd, IDCANCEL), &crate::locale::text("Cancel"));
     status(hwnd, "");
     unsafe {
@@ -170,6 +217,17 @@ pub fn show(
     title: &str,
     subtitle: &str,
     pages: Vec<Page>,
+    validate: &Validator<'_>,
+) -> Option<Answer> {
+    show_with(owner, title, subtitle, pages, "Save", validate)
+}
+/// Like `show`, with another caption for the button that accepts the form.
+pub fn show_with(
+    owner: HWND,
+    title: &str,
+    subtitle: &str,
+    pages: Vec<Page>,
+    accept: &'static str,
     validate: &Validator<'_>,
 ) -> Option<Answer> {
     unsafe {
@@ -193,6 +251,7 @@ pub fn show(
             embedded: None,
             title: crate::locale::text(title),
             subtitle: subtitle.into(),
+            accept,
         };
         let instance = GetModuleHandleW(null());
         let class = wide("OpenDesktop.Rust.PanelSettings");
@@ -215,17 +274,7 @@ pub fn show(
         );
         let work = monitor.rcWork;
         let single = data.pages.len() == 1;
-        let content_height: i32 = data
-            .fields
-            .iter()
-            .map(|field| {
-                if matches!(field, Input::Check(..) | Input::Action(..)) {
-                    56
-                } else {
-                    88
-                }
-            })
-            .sum();
+        let content_height: i32 = data.fields.iter().map(Input::height).sum();
         let width =
             chrome::scale(owner, if single { 620 } else { 880 }).min(work.right - work.left);
         let height = chrome::scale(
@@ -316,7 +365,7 @@ fn create_controls(hwnd: HWND, data: &State<'_>) {
             instance,
             null(),
         );
-        SetWindowTheme(body, wide("DarkMode_Explorer").as_ptr(), null());
+        chrome::theme_scrollbars(body);
         scrollbars::attach_form(body);
         if data.embedded.is_none() {
             for (index, (name, _)) in data.pages.iter().enumerate() {
@@ -343,9 +392,12 @@ fn create_controls(hwnd: HWND, data: &State<'_>) {
                 Input::Action(label, _) => {
                     button(body, label, id as u16);
                 }
+                Input::Note(label) => {
+                    child(body, "STATIC", label, id, 0);
+                }
             }
         }
-        button(hwnd, "Save", IDOK as u16);
+        button(hwnd, data.accept, IDOK as u16);
         button(hwnd, "Cancel", IDCANCEL as u16);
         child(hwnd, "STATIC", "", 802, 0);
         layout_form(hwnd);
@@ -365,7 +417,7 @@ fn values(hwnd: HWND, data: &State<'_>) -> Vec<String> {
                 )
                 .to_string(),
                 Input::Choice(..) => unsafe { SendMessageW(child, CB_GETCURSEL, 0, 0) }.to_string(),
-                Input::Action(..) => String::new(),
+                Input::Action(..) | Input::Note(..) => String::new(),
             }
         })
         .collect()
@@ -399,8 +451,12 @@ fn layout_form(hwnd: HWND) {
         body_left,
         116,
         width - body_left - 28,
-        height - 200,
+        height - if data.read_only() { 176 } else { 200 },
     );
+    if data.read_only() {
+        show_control(hwnd, IDOK, false);
+        show_control(hwnd, IDCANCEL, false);
+    }
     move_control(hwnd, IDOK, width - 260, height - 56, 112, 38);
     move_control(hwnd, IDCANCEL, width - 138, height - 56, 114, 38);
     move_control(hwnd, 802, 24, height - 56, width - 296, 40);
@@ -450,16 +506,7 @@ fn layout_fields(hwnd: HWND) {
         GetClientRect(body, &mut client);
     }
     let range = data.pages[data.page].1.clone();
-    data.extent = range
-        .clone()
-        .map(|i| {
-            if matches!(data.fields[i], Input::Check(..) | Input::Action(..)) {
-                56
-            } else {
-                88
-            }
-        })
-        .sum();
+    data.extent = range.clone().map(|i| data.fields[i].height()).sum();
     let page = client.bottom * 96 / unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
     data.offset = data.offset.clamp(0, (data.extent - page).max(0));
     let info = SCROLLINFO {
@@ -489,7 +536,11 @@ fn layout_fields(hwnd: HWND) {
         match field {
             Input::Check(..) | Input::Action(..) => {
                 place_field(body, id, Some((0, y + 2, body_width, 44)));
-                y += 56;
+                y += field.height();
+            }
+            Input::Note(..) => {
+                place_field(body, id, Some((0, y, body_width, 24)));
+                y += field.height();
             }
             Input::Text(..) | Input::Folder(..) => {
                 place_field(body, 2000 + i as i32, Some((0, y, body_width, 24)));
@@ -794,16 +845,18 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -
                         p.muted,
                         DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
-                    chrome::fill(
-                        dc,
-                        &RECT {
-                            left: 0,
-                            top: bounds.bottom - s(72),
-                            right: bounds.right,
-                            bottom: bounds.bottom - s(72) + 1,
-                        },
-                        p.border,
-                    );
+                    if !data.read_only() {
+                        chrome::fill(
+                            dc,
+                            &RECT {
+                                left: 0,
+                                top: bounds.bottom - s(72),
+                                right: bounds.right,
+                                bottom: bounds.bottom - s(72) + 1,
+                            },
+                            p.border,
+                        );
+                    }
                 });
             },
         );
