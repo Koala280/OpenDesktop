@@ -57,7 +57,7 @@ Open Desktop continues the same project and installation. Your panels, settings,
 
 - **Installed copies** — Exit the app from the tray and run Open Desktop Setup to refresh the Start menu, shortcuts and Windows uninstall entry. Setup reuses the registered directory and executable path. New installations use `OpenDesktop.exe`.
 - **Portable copies** — Exit the app and replace the old executable with the one from the OpenDesktop ZIP. Keep your existing filename if a shortcut or startup task points to it.
-- **Earlier updaters** — Version 2.3.0 checks for the original repository name in download links. After the direct repository rename, 2.3.0 may require a one-time manual upgrade using the steps above. Open Desktop follows the same repository by its numeric ID.
+- **Earlier updaters** — Version 2.3.0 checks for the original repository name in download links. To upgrade from DesktopPlus 2.3.0, install Open Desktop manually once using the steps above. Open Desktop follows the same repository by its numeric ID.
 
 ### Updates
 

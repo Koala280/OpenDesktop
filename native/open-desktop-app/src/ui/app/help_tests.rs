@@ -86,7 +86,7 @@ fn every_button_of_the_page_does_something() {
 
 #[test]
 fn the_guide_opens_at_pages_that_exist() {
-    let wiki = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/wiki");
+    let guide = include_str!("../../../../../README.md");
     assert_eq!(guide_page(None), "Dateien");
     assert_eq!(guide_page(Some(HELP)), "");
     for page in [
@@ -99,8 +99,8 @@ fn the_guide_opens_at_pages_that_exist() {
         Some(THEMES),
         Some(SHORTCUTS),
     ] {
-        let file = wiki.join(format!("{}.md", guide_page(page)));
-        assert!(file.is_file(), "{}", file.display());
+        let anchor = format!(r#"<a id="{}"></a>"#, guide_page(page));
+        assert!(guide.contains(&anchor), "Missing README section {anchor}");
     }
 }
 

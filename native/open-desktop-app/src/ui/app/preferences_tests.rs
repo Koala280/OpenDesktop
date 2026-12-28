@@ -198,7 +198,7 @@ fn general_displays_the_product_version_and_localized_exit_action() {
         text(control(workspace.page(GENERAL), 802)),
         concat!("Open Desktop ", env!("OPEN_DESKTOP_VERSION"))
     );
-    assert_eq!(text(workspace.field(GENERAL, 8)), "Open Desktop beenden");
+    assert_eq!(text(workspace.field(GENERAL, 12)), "Open Desktop beenden");
 }
 
 #[test]

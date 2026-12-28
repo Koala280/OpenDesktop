@@ -4,10 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [2.4.0] - Unreleased
+## [2.4.0] - 2026-12-28
 
 ### Added
 
+- Show panel commands for the current selection and reveal clipped tab titles in tooltips. Keep public and personal desktop files separate during sorting and recovery.
 - Arrange panels in a grid, snap to edges and make room when a docked panel expands. Configure click and hover behavior, panel backgrounds and language exports.
 - Use the assistant for setup and sorting. Keep the first pre-sort restore point, recover damaged settings and retry busy files. Return managed desktop items on uninstall.
 - Verify release packages from Koala280/OpenDesktop, retain previous versions locally and restore the program and settings after a failed launch.
@@ -17,7 +18,7 @@ All notable changes to this project will be documented in this file.
 
 - Rename the app to Open Desktop and update the window, tray, translations, Windows metadata, icon, installer and project links.
 - Keep existing settings, backups, sorted files and installations in place. The updater now follows the same GitHub repository by ID across the name change.
-- Use OpenDesktop.exe for new installations and portable packages. Existing installations keep their executable path. Version 2.3.0 may require a [one-time manual upgrade](README.md#upgrading-to-open-desktop) after the repository rename.
+- Use OpenDesktop.exe for new installations and portable packages. Existing installations keep their executable path. DesktopPlus 2.3.0 requires a [one-time manual upgrade](README.md#upgrading-to-open-desktop) after the repository rename.
 
 ## [2.3.0] - 2026-11-16
 

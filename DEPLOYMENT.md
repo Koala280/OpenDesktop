@@ -112,7 +112,7 @@ The full GUI suites are optional and require an explicit request. When explicitl
 
 ## Upgrading from 2.3.0 after the repository rename
 
-The repository was renamed directly. GitHub redirects the old links, but 2.3.0 validates download URLs against the original repository name. Users of 2.3.0 may need to run the new Setup once or replace the executable in a portable installation. Keep the old repository name free for redirects.
+The repository was renamed directly. GitHub redirects the old links, but 2.3.0 validates download URLs against the original repository name. Users of 2.3.0 must run the new Setup once or replace the executable in a portable installation. Keep the old repository name free for redirects.
 
 Open Desktop checks repository ID 956196186 and requires exact asset URLs under Koala280/OpenDesktop. The release workflow publishes only the new filenames. The manifest contains basenames so it does not expose build-machine paths. Existing local update files keep their original hashes and target paths.
 
